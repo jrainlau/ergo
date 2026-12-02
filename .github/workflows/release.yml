@@ -85,7 +85,10 @@ jobs:
           # CI runner 上的 OpenSSL 3 默认禁用 RC2-40-CBC，无法读取 macOS LibreSSL 导出的 p12。
           security find-certificate -a -c "Ergo Self-Signed" -p "$KC" > "$RUNNER_TEMP/cert.pem"
           grep -q 'BEGIN CERTIFICATE' "$RUNNER_TEMP/cert.pem"
-          security add-trusted-cert -r trustRoot -p codeSign -k "$KC" "$RUNNER_TEMP/cert.pem"
+          # 用户域的 add-trusted-cert 在无 GUI 的 runner 上会弹授权对话框并卡死；
+          # 用 sudo 写 System keychain（GitHub runner 免密 sudo），并加超时兜底。
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+            -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
           security list-keychains -d user -s "$KC" "$HOME/Library/Keychains/login.keychain-db"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" >/dev/null
           IDENTITY="Ergo Self-Signed"
