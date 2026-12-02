@@ -81,9 +81,10 @@ jobs:
           echo "$SIGNING_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
           security import "$RUNNER_TEMP/signing.p12" -k "$KC" -P "$SIGNING_P12_PASSWORD" \
             -A -T /usr/bin/codesign >/dev/null
-          # 从 p12 里取出证书，给 security add-trusted-cert 用。
-          openssl pkcs12 -in "$RUNNER_TEMP/signing.p12" -clcerts -nokeys \
-            -passin pass:"$SIGNING_P12_PASSWORD" -out "$RUNNER_TEMP/cert.pem"
+          # 从已导入的 keychain 取出证书给 add-trusted-cert 用。不用 openssl 解析 p12：
+          # CI runner 上的 OpenSSL 3 默认禁用 RC2-40-CBC，无法读取 macOS LibreSSL 导出的 p12。
+          security find-certificate -a -c "Ergo Self-Signed" -p "$KC" > "$RUNNER_TEMP/cert.pem"
+          grep -q 'BEGIN CERTIFICATE' "$RUNNER_TEMP/cert.pem"
           security add-trusted-cert -r trustRoot -p codeSign -k "$KC" "$RUNNER_TEMP/cert.pem"
           security list-keychains -d user -s "$KC" "$HOME/Library/Keychains/login.keychain-db"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" >/dev/null
