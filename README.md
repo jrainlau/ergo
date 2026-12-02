@@ -13,13 +13,15 @@
 
 到 [Releases](https://github.com/jrainlau/ergo/releases) 下载最新的 `Ergo-x.y.z.dmg`，打开后**双击「安装 Ergo.command」**：脚本会把 **Ergo** 装进「应用程序」、解除 Gatekeeper 隔离并启动。也可以先手动把 Ergo 拖进「应用程序」，再双击该脚本。
 
-发布的构建使用 ad-hoc 签名（没有 Apple 开发者证书），首次打开会被 Gatekeeper 拦截；脚本做的就是下面这条命令，不想用脚本也可以自己在终端执行一次：
+发布的构建使用固定的自签名身份（没有 Apple 开发者证书），首次打开会被 Gatekeeper 拦截；脚本做的就是下面这条命令，不想用脚本也可以自己在终端执行一次：
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Ergo.app
 ```
 
-然后再启动。因为 ad-hoc 签名每次构建都不同，**升级到新版本后系统可能要求重新授权**辅助功能和输入监控：到 系统设置 › 隐私与安全性 里先移除旧的 Ergo 条目，再重新添加。
+然后再启动。所有版本都用同一个签名身份，所以**辅助功能、输入监控等权限只需授权一次**，后续应用内更新或手动升级都不会再失效。
+
+自签名证书不被 Gatekeeper 信任，每次从 DMG 重新安装时仍需解除隔离（安装脚本已自动处理）；它只是让权限授权持久化，不等于 Developer ID 签名或公证。
 
 ### 自己编译
 
@@ -32,7 +34,7 @@ make build                # 生成工程并构建到 build/
 make test                 # 运行 ErgoKit 的全部测试
 ```
 
-建议使用 **Apple Development 证书**（免费的个人 Team 即可）自签。用 ad-hoc 签名自己编译的话，每次构建签名都会变，辅助功能和输入监控权限会反复失效。
+建议先运行一次 `./scripts/setup-signing.sh` 生成稳定的自签名身份，并按 `Config/Signing.local.xcconfig.example` 配置本地签名；或者用 **Apple Development 证书**（免费的个人 Team 即可）。两者都能让辅助功能和输入监控权限跨构建保持。用 ad-hoc 签名自己编译的话，每次构建签名都会变，权限会反复失效。
 
 ## 使用
 
@@ -134,7 +136,7 @@ Packages/ErgoKit/
 
 DMG 与对应的 `.sha256` 会作为 Release 附件上传，同时保存为 Actions 构建产物。版本号和 tag 一律是 `x.y.z`，**不带 `v` 前缀**，不符合格式的标签会让构建失败。推送到 `main` 时，`x.y` 取自 `project.yml` 里的 `MARKETING_VERSION`，`z` 是工作流的运行序号；要升 `x.y` 就改这个值。构建时版本号会写入应用本身（`CFBundleShortVersionString`），所以应用里显示的版本和 tag 一致。
 
-CI 构建使用 ad-hoc 签名；如果以后有 Developer ID 证书，可以在工作流里加上签名和公证步骤，用户就不再需要手动去除隔离属性了。
+CI 构建默认使用固定的自签名身份 `Ergo Self-Signed`（证书由仓库维护者生成一次，通过 `SIGNING_P12_BASE64` 和 `SIGNING_P12_PASSWORD` 两个 Actions secret 传给工作流，见 `scripts/setup-signing.sh`）；未配置这两个 secret 时回退到 ad-hoc 签名。如果以后有 Developer ID 证书，可以在工作流里加上签名和公证步骤，用户就不再需要手动去除隔离属性了。
 
 ## 应用内自动更新
 

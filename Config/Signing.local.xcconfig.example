@@ -1,2 +1,11 @@
-// 复制为 Signing.local.xcconfig 并填入自己的 Team ID（证书 OU 字段）
-DEVELOPMENT_TEAM = XXXXXXXXXX
+// 复制为 Signing.local.xcconfig（该文件不入库）。
+//
+// 推荐：运行 scripts/setup-signing.sh 生成稳定的自签名身份 "Ergo Self-Signed"。
+// 它会把证书导入登录钥匙串；取消下面两行注释后，Xcode / xcodebuild 会用这个身份签名，
+// 辅助功能、输入监控等授权在重建和更新后都会保留。
+// CODE_SIGN_STYLE = Manual
+// CODE_SIGN_IDENTITY = Ergo Self-Signed
+//
+// 如果你有 Apple 开发者账号（个人或公司 Team 均可），更推荐用 Apple Development
+// 证书：保留 CODE_SIGN_STYLE = Automatic，只填自己的 Team ID：
+// DEVELOPMENT_TEAM = XXXXXXXXXX
