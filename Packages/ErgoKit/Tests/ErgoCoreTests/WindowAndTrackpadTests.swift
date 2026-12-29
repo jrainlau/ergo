@@ -336,6 +336,26 @@ import ErgoPluginKit
         #expect(leftArrow.displayString == "⌃⌥←")
     }
 
+    @Test func smartCloseStrategyByAppType() {
+        let cmdW = KeyComboBinding(keyCode: UInt16(kVK_ANSI_W), modifiers: .command)
+        let shiftCmdW = KeyComboBinding(keyCode: UInt16(kVK_ANSI_W), modifiers: [.command, .shift])
+
+        // 浏览器走 ⌘W 关闭标签页，不走 AXCloseButton
+        #expect(!SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: "com.google.Chrome"))
+        #expect(!SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: "com.apple.Safari"))
+        #expect(!SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: "company.thebrowser.Browser"))
+        #expect(!SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: "com.quark.desktop"))
+
+        // 非浏览器应用走 AXCloseButton 直接关闭窗口
+        #expect(SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: "com.apple.finder"))
+        #expect(SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: "com.tencent.xinWeChat"))
+        #expect(SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: "com.microsoft.VSCode"))
+        #expect(SmartCloseResolver.shouldCloseWindowViaAX(combo: cmdW, frontmostBundleID: nil))
+
+        // 非 ⌘W 快捷键不受影响
+        #expect(!SmartCloseResolver.shouldCloseWindowViaAX(combo: shiftCmdW, frontmostBundleID: "com.apple.finder"))
+    }
+
     @Test func permissionDragGrantSupport() {
         #expect(Permission.accessibility.supportsDragGrant)
         #expect(Permission.inputMonitoring.supportsDragGrant)

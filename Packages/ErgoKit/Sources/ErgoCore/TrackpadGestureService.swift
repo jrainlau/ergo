@@ -480,8 +480,55 @@ public final class TrackpadGestureService {
         }
 
         for binding in matched {
-            _ = KeyComboSynthesizer.send(binding.keyCombo)
+            triggerBinding(binding)
         }
+    }
+
+    private func triggerBinding(_ binding: TrackpadBinding) {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        if SmartCloseResolver.shouldCloseWindowViaAX(
+            combo: binding.keyCombo,
+            frontmostBundleID: frontApp?.bundleIdentifier
+        ) {
+            if let pid = frontApp?.processIdentifier, closeFocusedWindowViaAX(pid: pid) {
+                return
+            }
+        }
+        _ = KeyComboSynthesizer.send(binding.keyCombo)
+    }
+
+    private func closeFocusedWindowViaAX(pid: pid_t) -> Bool {
+        let appElement = AXUIElementCreateApplication(pid)
+        var winRef: CFTypeRef?
+        let window: AXUIElement?
+        if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+           let winRef
+        {
+            window = (winRef as! AXUIElement)
+        } else if AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &winRef) == .success,
+                  let winRef
+        {
+            window = (winRef as! AXUIElement)
+        } else {
+            window = nil
+        }
+        guard let window else { return false }
+
+        var btnRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &btnRef) == .success,
+              let btnRef
+        else { return false }
+        let closeButton = btnRef as! AXUIElement
+
+        var enabledRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(closeButton, kAXEnabledAttribute as CFString, &enabledRef) == .success,
+           let enabled = enabledRef as? NSNumber,
+           !enabled.boolValue
+        {
+            return false
+        }
+
+        return AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success
     }
 
     private func handleHotCorner(_ corner: HotCorner, action: HotCornerAction) {

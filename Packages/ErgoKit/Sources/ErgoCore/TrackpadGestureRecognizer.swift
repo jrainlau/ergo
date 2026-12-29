@@ -259,6 +259,60 @@ public nonisolated struct KeyComboBinding: Codable, Equatable, Hashable, Sendabl
     }
 }
 
+/// 针对 `⌘W`（关闭窗口 / 标签页）的智能关闭策略：
+/// 浏览器继续发送 `⌘W` 关闭当前标签页，其他应用优先通过 Accessibility 点击窗口关闭按钮（AXCloseButton）关闭窗口。
+public nonisolated enum SmartCloseResolver {
+    private static let browserBundleIDs: Set<String> = [
+        "com.apple.safari",
+        "com.apple.safaritechnologypreview",
+        "com.google.chrome",
+        "com.google.chrome.beta",
+        "com.google.chrome.dev",
+        "com.google.chrome.canary",
+        "com.google.chrome.for.testing",
+        "org.chromium.chromium",
+        "com.microsoft.edgemac",
+        "com.microsoft.edgemac.beta",
+        "com.microsoft.edgemac.dev",
+        "com.microsoft.edgemac.canary",
+        "company.thebrowser.browser",
+        "company.thebrowser.dia",
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+        "org.mozilla.nightly",
+        "app.zen-browser.zen",
+        "io.gitlab.librewolf-community.librewolf",
+        "net.waterfox.waterfox",
+        "com.brave.browser",
+        "com.brave.browser.beta",
+        "com.brave.browser.nightly",
+        "com.operasoftware.opera",
+        "com.operasoftware.operagx",
+        "com.operasoftware.operanext",
+        "com.vivaldi.vivaldi",
+        "com.kagi.kagimacos",
+        "com.duckduckgo.macos.browser",
+        "com.quark.desktop",
+        "com.quark.browser",
+        "com.tencent.qqbrowser",
+        "ai.perplexity.comet",
+        "com.openai.atlas",
+    ]
+
+    public static func isCloseShortcut(_ combo: KeyComboBinding) -> Bool {
+        combo.keyCode == UInt16(kVK_ANSI_W) && combo.modifiers == .command
+    }
+
+    public static func isBrowser(bundleIdentifier: String?) -> Bool {
+        guard let id = bundleIdentifier?.lowercased(), !id.isEmpty else { return false }
+        return browserBundleIDs.contains(id)
+    }
+
+    public static func shouldCloseWindowViaAX(combo: KeyComboBinding, frontmostBundleID: String?) -> Bool {
+        isCloseShortcut(combo) && !isBrowser(bundleIdentifier: frontmostBundleID)
+    }
+}
+
 public nonisolated enum SystemShortcutCategory: String, CaseIterable, Identifiable, Sendable {
     case windowAndDesktop
     case tabsAndBrowser
