@@ -225,6 +225,23 @@ public nonisolated enum KeyComboSynthesizer {
     }
 }
 
+/// 在 recognizerQueue 上串行管理待确认 TipTap 的超时推进，避免硬件静默时不触发。
+private nonisolated final class PendingTipTapScheduler: @unchecked Sendable {
+    private var workItem: DispatchWorkItem?
+
+    func schedule(after delay: Double, on queue: DispatchQueue, action: @escaping @Sendable () -> Void) {
+        workItem?.cancel()
+        let item = DispatchWorkItem(block: action)
+        workItem = item
+        queue.asyncAfter(deadline: .now() + max(0, delay), execute: item)
+    }
+
+    func cancel() {
+        workItem?.cancel()
+        workItem = nil
+    }
+}
+
 // MARK: - Trackpad Gesture Service
 
 @MainActor
@@ -236,6 +253,7 @@ public final class TrackpadGestureService {
     private let monitor = MultitouchDeviceMonitor()
     private let recognizerQueue = DispatchQueue(label: "com.jrainlau.ergo.trackpad.recognizer", qos: .userInteractive)
     private let recognizer = TrackpadGestureRecognizer()
+    private let pendingTipTapScheduler = PendingTipTapScheduler()
     private var wakeObservers: [NSObjectProtocol] = []
 
     public private(set) var liveTouches: [TouchPoint] = []
@@ -289,8 +307,10 @@ public final class TrackpadGestureService {
 
     public func syncMonitoring() {
         let threshold = settings.value.swipeThreshold
+        let holdDelay = settings.value.tipTapHoldDelay
         recognizerQueue.async { [recognizer] in
             recognizer.swipeThreshold = threshold
+            recognizer.holdMinDuration = holdDelay
         }
 
         let shouldRun = settings.value.enabled || isPreviewActive
@@ -315,6 +335,10 @@ public final class TrackpadGestureService {
         watchdogTask = nil
         wakeRestartTask?.cancel()
         wakeRestartTask = nil
+        let scheduler = pendingTipTapScheduler
+        recognizerQueue.async {
+            scheduler.cancel()
+        }
         monitor.stop()
         isMonitoring = false
         connectedDeviceCount = 0
@@ -339,7 +363,11 @@ public final class TrackpadGestureService {
     private func startMonitor() {
         let recognizer = self.recognizer
         let queue = self.recognizerQueue
-        recognizer.reset()
+        let scheduler = self.pendingTipTapScheduler
+        queue.async {
+            scheduler.cancel()
+            recognizer.reset()
+        }
         lastFrameAt = nil
         lastFrameHadTouches = false
         liveTouchOrder = []
@@ -348,6 +376,18 @@ public final class TrackpadGestureService {
         monitor.start { [weak self] frame in
             queue.async { [weak self] in
                 let gesture = recognizer.process(frame)
+                if let deadline = recognizer.pendingTipTapDeadline {
+                    let delay = max(0, deadline - frame.timestamp)
+                    scheduler.schedule(after: delay, on: queue) { [weak self] in
+                        if let flushed = recognizer.flushPending(at: deadline) {
+                            Task { @MainActor [weak self] in
+                                self?.handleRecognized(flushed)
+                            }
+                        }
+                    }
+                } else {
+                    scheduler.cancel()
+                }
                 let touches = frame.touches
                 Task { @MainActor [weak self] in
                     guard let self else { return }

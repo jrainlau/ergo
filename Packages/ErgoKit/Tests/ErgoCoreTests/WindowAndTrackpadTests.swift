@@ -146,17 +146,18 @@ import ErgoPluginKit
         let ring = TouchPoint(id: 2, x: 0.70, y: 0.55)
         let middle = TouchPoint(id: 3, x: 0.50, y: 0.60)
 
-        // 1. 食指与无名指先放上并稳定保持
+        // 1. 食指与无名指先放上并稳定保持 >= 160ms
         #expect(r.process(TouchFrame(timestamp: 1.00, touches: [index, ring])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [index, ring])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.18, touches: [index, ring])) == nil)
 
-        // 2. 中指在中间落下并快速抬起
-        #expect(r.process(TouchFrame(timestamp: 1.15, touches: [index, ring, middle])) == nil)
-        let detected = r.process(TouchFrame(timestamp: 1.24, touches: [index, ring]))
+        // 2. 中指在中间落下并快速抬起，抬起后食指与无名指继续稳定保持 >= 60ms 确认
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [index, ring, middle])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.28, touches: [index, ring])) == nil)
+        let detected = r.process(TouchFrame(timestamp: 1.35, touches: [index, ring]))
         #expect(detected == .threeFingerTipTapMiddle)
 
         // 3. 随后抬起食指与无名指，不应再次误触发双指/三指轻拍
-        #expect(r.process(TouchFrame(timestamp: 1.35, touches: [])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.45, touches: [])) == nil)
     }
 
     @Test func twoFingerTipTapLeftAndRight() {
@@ -164,17 +165,79 @@ import ErgoPluginKit
         let left = TouchPoint(id: 1, x: 0.35, y: 0.5)
         let right = TouchPoint(id: 2, x: 0.65, y: 0.5)
 
-        // 固定左指，敲击右指
+        // 固定左指 >= 160ms，敲击右指，确认延时 60ms 后触发
         #expect(r.process(TouchFrame(timestamp: 1.00, touches: [left])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [left, right])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [left])) == .twoFingerTipTapRight)
-        #expect(r.process(TouchFrame(timestamp: 1.30, touches: [])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.18, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.26, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.33, touches: [left])) == .twoFingerTipTapRight)
+        #expect(r.process(TouchFrame(timestamp: 1.42, touches: [])) == nil)
 
-        // 固定右指，敲击左指
+        // 固定右指 >= 160ms，敲击左指，确认延时 60ms 后触发
         #expect(r.process(TouchFrame(timestamp: 2.00, touches: [right])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 2.12, touches: [left, right])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 2.20, touches: [right])) == .twoFingerTipTapLeft)
-        #expect(r.process(TouchFrame(timestamp: 2.30, touches: [])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.18, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.26, touches: [right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.33, touches: [right])) == .twoFingerTipTapLeft)
+        #expect(r.process(TouchFrame(timestamp: 2.42, touches: [])) == nil)
+    }
+
+    @Test func accidentalTwoFingerLightTouchDoesNotTriggerTipTap() {
+        let r = TrackpadGestureRecognizer()
+        let left = TouchPoint(id: 1, x: 0.35, y: 0.5)
+        let right = TouchPoint(id: 2, x: 0.65, y: 0.5)
+
+        // 场景 1：双指几乎同时落下（间隔 40ms），其中一指稍早抬起 -> 不应误触 TipTap
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.04, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.26, touches: [])) == nil)
+
+        // 场景 2：固定左指后右指极短暂擦碰 (< 30ms) -> 不应误触 TipTap
+        #expect(r.process(TouchFrame(timestamp: 2.00, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.20, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.215, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.30, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.35, touches: [])) == nil)
+
+        // 场景 3：右指抬起后，左指在确认延时内 (< 60ms) 也随之抬起（整只手离开触摸板）-> 取消 TipTap 且不误触双指轻拍
+        #expect(r.process(TouchFrame(timestamp: 3.00, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.18, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.24, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.27, touches: [])) == nil)
+
+        // 场景 4：右指抬起后，左指在确认延时内发生明显滑动 -> 取消 TipTap
+        let movedLeft = TouchPoint(id: 1, x: 0.45, y: 0.5)
+        #expect(r.process(TouchFrame(timestamp: 4.00, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 4.18, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 4.24, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 4.27, touches: [movedLeft])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 4.35, touches: [movedLeft])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 4.40, touches: [])) == nil)
+    }
+
+    @Test func briefGrazeDoesNotTriggerSimultaneousTap() {
+        let r = TrackpadGestureRecognizer()
+        let a = TouchPoint(id: 1, x: 0.40, y: 0.50)
+        let b = TouchPoint(id: 2, x: 0.60, y: 0.50)
+
+        // 15ms 极轻擦碰不应触发双指轻拍
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: [a, b])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.015, touches: [])) == nil)
+    }
+
+    @Test func flushPendingConfirmsTipTapWithoutExtraFrames() {
+        let r = TrackpadGestureRecognizer()
+        let left = TouchPoint(id: 1, x: 0.35, y: 0.5)
+        let right = TouchPoint(id: 2, x: 0.65, y: 0.5)
+
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.28, touches: [left])) == nil)
+        let deadline = r.pendingTipTapDeadline
+        #expect(deadline != nil)
+        #expect(r.flushPending(at: 1.30) == nil)
+        #expect(r.flushPending(at: deadline!) == .twoFingerTipTapRight)
+        #expect(r.pendingTipTapDeadline == nil)
     }
 
     @Test func fourFingerTipTapAndSimultaneousTap() {
@@ -184,11 +247,12 @@ import ErgoPluginKit
         let f3 = TouchPoint(id: 3, x: 0.60, y: 0.55)
         let f4 = TouchPoint(id: 4, x: 0.80, y: 0.5)
 
-        // 固定左三指，敲击最右指
+        // 固定左三指 >= 160ms，敲击最右指，确认延时 60ms 后触发
         #expect(r.process(TouchFrame(timestamp: 1.00, touches: [f1, f2, f3])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [f1, f2, f3, f4])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [f1, f2, f3])) == .fourFingerTipTapRight)
-        #expect(r.process(TouchFrame(timestamp: 1.30, touches: [])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.18, touches: [f1, f2, f3, f4])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.26, touches: [f1, f2, f3])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.33, touches: [f1, f2, f3])) == .fourFingerTipTapRight)
+        #expect(r.process(TouchFrame(timestamp: 1.42, touches: [])) == nil)
 
         // 四指同时轻拍
         #expect(r.process(TouchFrame(timestamp: 2.00, touches: [f1, f2, f3, f4])) == nil)
@@ -232,12 +296,13 @@ import ErgoPluginKit
         #expect(r.process(TouchFrame(timestamp: 1.14, touches: tight)) == .fiveFingerPinchIn)
         #expect(r.process(TouchFrame(timestamp: 1.20, touches: [])) == nil)
 
-        // 固定四指，敲击第五指
+        // 固定四指 >= 160ms，敲击第五指，确认延时 60ms 后触发
         let held4 = Array(wide.prefix(4))
         #expect(r.process(TouchFrame(timestamp: 2.00, touches: held4)) == nil)
-        #expect(r.process(TouchFrame(timestamp: 2.12, touches: wide)) == nil)
-        #expect(r.process(TouchFrame(timestamp: 2.20, touches: held4)) == .fiveFingerTipTap)
-        #expect(r.process(TouchFrame(timestamp: 2.30, touches: [])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.18, touches: wide)) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.26, touches: held4)) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.33, touches: held4)) == .fiveFingerTipTap)
+        #expect(r.process(TouchFrame(timestamp: 2.42, touches: [])) == nil)
     }
 
     @Test func stalledFrameGapRecoversFromStuckState() {
@@ -248,15 +313,16 @@ import ErgoPluginKit
 
         // 先触发一次 TipTap，随后模拟设备未发送抬手帧导致状态残留
         #expect(r.process(TouchFrame(timestamp: 1.00, touches: [index, ring])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [index, ring])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.15, touches: [index, ring, middle])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 1.24, touches: [index, ring])) == .threeFingerTipTapMiddle)
+        #expect(r.process(TouchFrame(timestamp: 1.18, touches: [index, ring])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [index, ring, middle])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.28, touches: [index, ring])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.35, touches: [index, ring])) == .threeFingerTipTapMiddle)
 
         // 时间断层 2 秒后重新两指轻拍，应自动重置旧状态并正常识别
         let a = TouchPoint(id: 10, x: 0.40, y: 0.50)
         let b = TouchPoint(id: 11, x: 0.60, y: 0.50)
-        #expect(r.process(TouchFrame(timestamp: 3.20, touches: [a, b])) == nil)
-        #expect(r.process(TouchFrame(timestamp: 3.28, touches: [])) == .twoFingerTap)
+        #expect(r.process(TouchFrame(timestamp: 3.35, touches: [a, b])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.43, touches: [])) == .twoFingerTap)
     }
 
     @Test func keyComboDisplayFormatting() {
@@ -319,5 +385,6 @@ import ErgoPluginKit
         #expect(decoded.hotCornerEnabled == true)
         #expect(decoded.hotCorners == HotCornerConfig())
         #expect(decoded.swipeThreshold == 0.14)
+        #expect(decoded.tipTapHoldDelay == 0.16)
     }
 }

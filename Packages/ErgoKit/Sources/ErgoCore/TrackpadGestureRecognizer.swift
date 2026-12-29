@@ -560,6 +560,8 @@ public nonisolated struct TrackpadSettingsData: Codable, Equatable, Sendable {
     public var enabled: Bool = true
     public var showHUD: Bool = true
     public var swipeThreshold: Double = 0.14
+    /// 触发 TipTap 前，固定手指需先于敲击手指稳定停留在触摸板上的最短时长（秒）。
+    public var tipTapHoldDelay: Double = 0.16
     public var bindings: [TrackpadBinding] = TrackpadBinding.defaultPresets()
     public var hotCornerEnabled: Bool = true
     public var hotCorners: HotCornerConfig = HotCornerConfig()
@@ -571,6 +573,7 @@ public nonisolated struct TrackpadSettingsData: Codable, Equatable, Sendable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         showHUD = try c.decodeIfPresent(Bool.self, forKey: .showHUD) ?? true
         swipeThreshold = try c.decodeIfPresent(Double.self, forKey: .swipeThreshold) ?? 0.14
+        tipTapHoldDelay = try c.decodeIfPresent(Double.self, forKey: .tipTapHoldDelay) ?? 0.16
         bindings = try c.decodeIfPresent([TrackpadBinding].self, forKey: .bindings) ?? TrackpadBinding.defaultPresets()
         hotCornerEnabled = try c.decodeIfPresent(Bool.self, forKey: .hotCornerEnabled) ?? true
         hotCorners = try c.decodeIfPresent(HotCornerConfig.self, forKey: .hotCorners) ?? HotCornerConfig()
@@ -620,12 +623,26 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
         var participatedInTipTap: Bool
     }
 
+    private struct PendingTipTap {
+        let gesture: TrackpadGesture
+        let heldIDs: Set<Int32>
+        let readyAt: Double
+    }
+
     public var swipeThreshold: Double = 0.14
+    /// 轻拍/敲击的最短接触时长（秒），过滤极短暂的误碰与电容抖动。
+    public var tapMinDuration: Double = 0.03
     public var tapMaxDuration: Double = 0.30
     public var tipTapMaxDuration: Double = 0.28
-    public var holdMinDuration: Double = 0.08
-    public var tapMaxMovement: Double = 0.065
-    public var holdMaxMovement: Double = 0.075
+    /// 触发 TipTap 前，固定手指必须先于敲击手指稳定停留在触摸板上的最短时长（秒）。
+    public var holdMinDuration: Double = 0.16
+    /// TipTap 敲击手指抬起后，固定手指仍需保持静止的确认延时（秒），避免双指一前一后同时抬手误触。
+    public var tipTapConfirmDelay: Double = 0.06
+    /// 多指同步轻拍允许的最大落指/抬指时间差（秒）。
+    public var simultaneousTapMaxLandingSpread: Double = 0.10
+    public var simultaneousTapMaxLiftSpread: Double = 0.10
+    public var tapMaxMovement: Double = 0.045
+    public var holdMaxMovement: Double = 0.05
     public var pinchThreshold: Double = 0.075
     public var cooldown: Double = 0.25
     /// 两帧之间的时间间隔超过该阈值时，视为上一次触控已结束并重置状态机（防止休眠/设备异常导致状态卡死）。
@@ -633,10 +650,13 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
 
     private var active: [Int32: ActiveTouch] = [:]
     private var sessionStartTime: Double = 0
+    private var sessionLastDownTime: Double = 0
+    private var sessionFirstLiftTime: Double?
     private var sessionPeakFingers: Int = 0
     private var sessionTriggered: Bool = false
     private var sessionMovedBeyondTap: Bool = false
     private var sessionFirstTouchPos: (x: Double, y: Double)?
+    private var pendingTipTap: PendingTipTap?
 
     // 用于多指滑动 / 捏合基准
     private var multiFingerCount: Int = 0
@@ -647,16 +667,33 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
     private var lastFireTime: Double = -10
     private var lastFrameTimestamp: Double?
 
+    /// 若当前有等待确认的 TipTap 手势，返回其确认截止时间戳（与 TouchFrame.timestamp 同源）。
+    public var pendingTipTapDeadline: Double? { pendingTipTap?.readyAt }
+
     public init() {}
 
     public func reset() {
         active.removeAll()
         sessionStartTime = 0
+        sessionLastDownTime = 0
+        sessionFirstLiftTime = nil
         sessionPeakFingers = 0
         sessionTriggered = false
         sessionMovedBeyondTap = false
         sessionFirstTouchPos = nil
+        pendingTipTap = nil
         clearMultiTracking()
+    }
+
+    /// 当硬件在手指静止时暂未上报新帧，可在截止时间到达后主动推进待确认的 TipTap 手势。
+    public func flushPending(at timestamp: Double) -> TrackpadGesture? {
+        guard let pending = pendingTipTap else { return nil }
+        guard timestamp >= pending.readyAt else { return nil }
+        guard isPendingStillValid(pending) else {
+            pendingTipTap = nil
+            return nil
+        }
+        return emitIfAllowed(confirmPendingTipTap(pending), at: timestamp)
     }
 
     /// 输入一帧触控数据，若识别到手势则返回该手势。
@@ -678,10 +715,13 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
 
         if previousIDs.isEmpty && !incomingIDs.isEmpty {
             sessionStartTime = t
+            sessionLastDownTime = t
+            sessionFirstLiftTime = nil
             sessionPeakFingers = incomingIDs.count
             sessionTriggered = false
             sessionMovedBeyondTap = false
             sessionFirstTouchPos = frame.touches.first.map { ($0.x, $0.y) }
+            pendingTipTap = nil
         }
 
         // 1. 更新持续接触的手指
@@ -695,18 +735,39 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
             active[id] = state
         }
 
-        // 2. 处理抬起的手指 -> 优先检测 TipTap（固定手指 + 敲击手指）
+        // 1.5 检查待确认的 TipTap：固定手指需在确认延时内保持不动且未抬起，也无新手指落下
         var recognized: TrackpadGesture?
+        if let pending = pendingTipTap {
+            if !removedIDs.isEmpty || !addedIDs.isEmpty || !isPendingStillValid(pending) {
+                pendingTipTap = nil
+            } else if t >= pending.readyAt {
+                recognized = confirmPendingTipTap(pending)
+            }
+        }
+
+        // 2. 处理抬起的手指 -> 优先检测 TipTap（固定手指 + 敲击手指）
         if !removedIDs.isEmpty {
+            if sessionFirstLiftTime == nil {
+                sessionFirstLiftTime = t
+            }
             let lifted = removedIDs.compactMap { active.removeValue(forKey: $0) }
-            if !active.isEmpty && lifted.count == 1, let tapped = lifted.first {
+            if recognized == nil && pendingTipTap == nil && !active.isEmpty && lifted.count == 1, let tapped = lifted.first {
                 if let tipTap = detectTipTap(tapped: tapped, held: Array(active.values), now: t) {
-                    recognized = tipTap
-                    sessionTriggered = true
-                    for id in active.keys {
-                        active[id]?.participatedInTipTap = true
+                    if tipTapConfirmDelay <= 0 {
+                        recognized = tipTap
+                        sessionTriggered = true
+                        for id in active.keys {
+                            active[id]?.participatedInTipTap = true
+                        }
+                        clearMultiTracking()
+                    } else {
+                        pendingTipTap = PendingTipTap(
+                            gesture: tipTap,
+                            heldIDs: Set(active.keys),
+                            readyAt: t + tipTapConfirmDelay
+                        )
+                        clearMultiTracking()
                     }
-                    clearMultiTracking()
                 }
             }
         }
@@ -714,6 +775,7 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
         // 3. 记录新落下的手指
         for id in addedIDs {
             guard let pt = incomingByID[id] else { continue }
+            sessionLastDownTime = max(sessionLastDownTime, t)
             active[id] = ActiveTouch(
                 id: id,
                 downTime: t,
@@ -735,7 +797,11 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
         if currentCount == 0 && !previousIDs.isEmpty {
             if recognized == nil, !sessionTriggered, !sessionMovedBeyondTap {
                 let duration = t - sessionStartTime
-                if duration >= 0 && duration <= tapMaxDuration {
+                let landingSpread = sessionLastDownTime - sessionStartTime
+                let liftSpread = t - (sessionFirstLiftTime ?? t)
+                let syncValid = sessionPeakFingers <= 1
+                    || (landingSpread <= simultaneousTapMaxLandingSpread && liftSpread <= simultaneousTapMaxLiftSpread)
+                if duration >= tapMinDuration && duration <= tapMaxDuration && syncValid {
                     recognized = detectSimultaneousTap(peakFingers: sessionPeakFingers, firstPos: sessionFirstTouchPos)
                 }
             }
@@ -744,7 +810,7 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
         }
 
         // 5. 若仍有 3-5 指在触控板上 -> 检测多指滑动与五指捏合/张开
-        if recognized == nil && !sessionTriggered && currentCount >= 3 && currentCount <= 5 {
+        if recognized == nil && pendingTipTap == nil && !sessionTriggered && currentCount >= 3 && currentCount <= 5 {
             if currentCount != multiFingerCount {
                 multiFingerCount = currentCount
                 multiStartTime = t
@@ -789,6 +855,24 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
         return emitIfAllowed(recognized, at: t)
     }
 
+    private func isPendingStillValid(_ pending: PendingTipTap) -> Bool {
+        guard active.count == pending.heldIDs.count else { return false }
+        for id in pending.heldIDs {
+            guard let touch = active[id], touch.maxMovement <= holdMaxMovement else { return false }
+        }
+        return true
+    }
+
+    private func confirmPendingTipTap(_ pending: PendingTipTap) -> TrackpadGesture {
+        pendingTipTap = nil
+        sessionTriggered = true
+        for id in active.keys {
+            active[id]?.participatedInTipTap = true
+        }
+        clearMultiTracking()
+        return pending.gesture
+    }
+
     private func emitIfAllowed(_ gesture: TrackpadGesture?, at timestamp: Double) -> TrackpadGesture? {
         guard let gesture else { return nil }
         guard timestamp - lastFireTime >= cooldown else { return nil }
@@ -805,13 +889,12 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
 
     private func detectTipTap(tapped: ActiveTouch, held: [ActiveTouch], now: Double) -> TrackpadGesture? {
         let tapDuration = now - tapped.downTime
-        guard tapDuration >= 0 && tapDuration <= tipTapMaxDuration else { return nil }
+        guard tapDuration >= tapMinDuration && tapDuration <= tipTapMaxDuration else { return nil }
         guard tapped.maxMovement <= tapMaxMovement else { return nil }
 
-        // 所有剩余手指必须稳定停留在触摸板上一定时间且没有大幅移动
+        // 所有剩余手指必须先于敲击手指稳定停留在触摸板上至少 holdMinDuration，且没有大幅移动
         let validHeld = held.filter { h in
-            (now - h.downTime) >= holdMinDuration
-                && h.downTime < tapped.downTime + 0.03
+            (tapped.downTime - h.downTime) >= holdMinDuration
                 && h.maxMovement <= holdMaxMovement
         }
         guard validHeld.count == held.count, !validHeld.isEmpty else { return nil }

@@ -41,10 +41,14 @@ struct TrackpadPage: View {
                 }
             }
 
-            Section("通用") {
+            Section {
                 Toggle("启用触摸板手势控制", isOn: $settings.value.enabled)
                 LabeledContent(String(format: "滑动触发距离 %.0f%%", settings.value.swipeThreshold * 100)) {
                     Slider(value: $settings.value.swipeThreshold, in: 0.08...0.24, step: 0.02)
+                        .frame(width: 220)
+                }
+                LabeledContent(String(format: "固定防误触延时 %.0f ms", settings.value.tipTapHoldDelay * 1000)) {
+                    Slider(value: $settings.value.tipTapHoldDelay, in: 0.08...0.36, step: 0.02)
                         .frame(width: 220)
                 }
                 HStack(spacing: 8) {
@@ -68,6 +72,10 @@ struct TrackpadPage: View {
                     }
                     .controlSize(.small)
                 }
+            } header: {
+                Text("通用")
+            } footer: {
+                Text("“固定防误触延时”控制固定手指需先稳定停留多久后，另一指敲击才算有效；调大可进一步降低双指轻碰或滚动起手时的误触率。")
             }
 
             Section {
