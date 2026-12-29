@@ -47,9 +47,18 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             w.delegate = self
             window = w
         }
+        let wasAccessory = NSApp.activationPolicy() != .regular
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if wasAccessory {
+            // .accessory -> .regular 的激活策略切换是异步生效的，下一轮 runloop 再保证窗口置前并成为 key window
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let w = self.window else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                w.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 
     public func windowWillClose(_ notification: Notification) {

@@ -75,7 +75,26 @@ struct TrackpadPage: View {
             } header: {
                 Text("实时触控测试区")
             } footer: {
-                Text("把 1–5 根手指放到触控板上即可实时看到触点分布与识别结果。例如：轻放食指与无名指，中指在中间轻敲一下。")
+                Text("把 1–5 根手指放到触控板上即可实时看到触点分布与识别结果；在四个角落单指轻拍可触发下方配置的“触发角”功能。例如：轻放食指与无名指，中指在中间轻敲一下。")
+            }
+
+            Section {
+                Toggle("启用触发角", isOn: $settings.value.hotCornerEnabled)
+                ForEach(HotCorner.allCases) { corner in
+                    HotCornerRow(
+                        corner: corner,
+                        action: Binding(
+                            get: { settings.value.hotCorners[corner] },
+                            set: { settings.value.hotCorners[corner] = $0 }
+                        ),
+                        isHighlighted: trackpad.highlightedHotCorner == corner
+                    )
+                    .disabled(!settings.value.hotCornerEnabled)
+                }
+            } header: {
+                Text("触发角")
+            } footer: {
+                Text("在触摸板四个角落分别单指轻拍，即可触发所选系统功能；在设置页测试时仅高亮对应角落，不会实际执行。")
             }
 
             Section {
@@ -180,7 +199,7 @@ private struct TrackpadVisualizerView: View {
                         }
                     }
 
-                    ForEach(Array(touches.sorted(by: { $0.x < $1.x }).enumerated()), id: \.element.id) { index, pt in
+                    ForEach(Array(touches.enumerated()), id: \.element.id) { index, pt in
                         let px = pt.x * geo.size.width
                         // MultitouchSupport y=0 在底部，SwiftUI y=0 在顶部
                         let py = (1.0 - pt.y) * geo.size.height
@@ -195,6 +214,15 @@ private struct TrackpadVisualizerView: View {
                                     .foregroundStyle(color)
                             )
                             .position(x: px, y: py)
+                    }
+
+                    // 四角触发区标识与命中高亮
+                    ForEach(HotCorner.allCases) { corner in
+                        HotCornerZoneView(
+                            corner: corner,
+                            isHighlighted: trackpad.highlightedHotCorner == corner
+                        )
+                        .position(hotCornerPosition(for: corner, in: geo.size))
                     }
                 }
             }
@@ -217,6 +245,111 @@ private struct TrackpadVisualizerView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func hotCornerPosition(for corner: HotCorner, in size: CGSize) -> CGPoint {
+        let insetX: CGFloat = 8 + 27
+        let insetY: CGFloat = 8 + 20
+        switch corner {
+        case .topLeft:
+            return CGPoint(x: insetX, y: insetY)
+        case .topRight:
+            return CGPoint(x: size.width - insetX, y: insetY)
+        case .bottomLeft:
+            return CGPoint(x: insetX, y: size.height - insetY)
+        case .bottomRight:
+            return CGPoint(x: size.width - insetX, y: size.height - insetY)
+        }
+    }
+}
+
+// MARK: - Hot Corner Views
+
+private func hotCornerSymbolName(_ corner: HotCorner) -> String {
+    switch corner {
+    case .topLeft: "arrow.up.left.square"
+    case .topRight: "arrow.up.right.square"
+    case .bottomLeft: "arrow.down.left.square"
+    case .bottomRight: "arrow.down.right.square"
+    }
+}
+
+private struct HotCornerZoneView: View {
+    let corner: HotCorner
+    let isHighlighted: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(isHighlighted ? Color.accentColor.opacity(0.28) : Color.primary.opacity(0.04))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isHighlighted ? Color.accentColor : Color.primary.opacity(0.22),
+                        style: StrokeStyle(lineWidth: isHighlighted ? 2 : 1.2, dash: isHighlighted ? [] : [4, 3])
+                    )
+            )
+            .overlay(
+                Image(systemName: hotCornerSymbolName(corner))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isHighlighted ? Color.accentColor : Color.secondary.opacity(0.55))
+            )
+            .frame(width: 54, height: 40)
+            .animation(.easeOut(duration: 0.18), value: isHighlighted)
+    }
+}
+
+private struct HotCornerRow: View {
+    let corner: HotCorner
+    @Binding var action: HotCornerAction
+    let isHighlighted: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: hotCornerSymbolName(corner))
+                .foregroundStyle(isHighlighted ? Color.accentColor : .secondary)
+                .frame(width: 18)
+            Text(corner.title)
+
+            if isHighlighted {
+                Label("已触发", systemImage: "bolt.fill")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor, in: Capsule())
+                    .foregroundStyle(.white)
+                    .transition(.scale.combined(with: .opacity))
+            }
+
+            Spacer()
+
+            Picker("", selection: $action) {
+                Text("无操作").tag(HotCornerAction.none)
+                Section("系统功能") {
+                    ForEach(HotCornerAction.systemActions) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                Section("窗口管理") {
+                    ForEach(HotCornerAction.windowActions) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 200)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isHighlighted ? Color.accentColor.opacity(0.16) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isHighlighted ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 1.5)
+        )
+        .animation(.easeOut(duration: 0.22), value: isHighlighted)
     }
 }
 

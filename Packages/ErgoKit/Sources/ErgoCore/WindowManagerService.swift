@@ -204,6 +204,57 @@ public nonisolated enum WindowLayoutCalculator {
         }
     }
 
+    /// 当应用存在最小窗口尺寸约束（实际尺寸大于目标矩形）时，保持应用实际能调整到的尺寸，
+    /// 并按照动作方向让对应边缘紧贴屏幕可见区域边缘，避免窗口超出屏幕。
+    public static func fittedFrame(
+        desired: CGRect,
+        action: WindowAction,
+        actualSize: CGSize,
+        in visibleQuartz: CGRect,
+        gap: CGFloat = 0
+    ) -> CGRect {
+        let g = max(0, gap)
+        let inner = visibleQuartz.insetBy(dx: g, dy: g)
+        guard inner.width > 0, inner.height > 0 else { return desired }
+
+        let w = max(desired.width, actualSize.width)
+        let h = max(desired.height, actualSize.height)
+
+        let baseX: CGFloat
+        switch action {
+        case .rightHalf, .topRight, .bottomRight:
+            baseX = inner.maxX - w
+        case .center, .almostMaximize:
+            baseX = inner.midX - w / 2
+        case .nextDisplay, .previousDisplay:
+            baseX = desired.minX
+        default:
+            baseX = inner.minX
+        }
+
+        let baseY: CGFloat
+        switch action {
+        case .bottomHalf, .bottomLeft, .bottomRight:
+            baseY = inner.maxY - h
+        case .center, .almostMaximize:
+            baseY = inner.midY - h / 2
+        case .nextDisplay, .previousDisplay:
+            baseY = desired.minY
+        default:
+            baseY = inner.minY
+        }
+
+        var x = baseX
+        var y = baseY
+        if w <= inner.width {
+            x = min(max(baseX, inner.minX), inner.maxX - w)
+        }
+        if h <= inner.height {
+            y = min(max(baseY, inner.minY), inner.maxY - h)
+        }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
     /// 跨屏幕移动：按比例映射到目标屏幕的可见区域并做边界钳制。
     public static func moveToDisplay(
         currentFrame: CGRect,
@@ -365,10 +416,49 @@ public final class WindowManagerService {
             savedFrames[key] = SavedWindowState(originalFrame: currentFrame, lastAppliedFrame: target)
         }
 
-        applyFrame(target, to: window, appElement: appElement)
+        let applied: CGRect
+        if action == .nextDisplay || action == .previousDisplay {
+            applyFrame(target, to: window, appElement: appElement)
+            applied = target
+        } else {
+            applied = applyActionFrame(
+                target,
+                action: action,
+                visible: currentVisible,
+                gap: CGFloat(settings.value.gap),
+                to: window,
+                appElement: appElement
+            )
+        }
+        savedFrames[key]?.lastAppliedFrame = applied
+
         if settings.value.showHUD {
             hud.show(action.title, symbol: action.symbolName)
         }
+    }
+
+    /// 应用目标矩形；若应用因最小尺寸约束无法缩到目标大小，则按动作方向贴边修正，避免窗口出界。
+    private func applyActionFrame(
+        _ target: CGRect,
+        action: WindowAction,
+        visible: CGRect,
+        gap: CGFloat,
+        to window: AXUIElement,
+        appElement: AXUIElement
+    ) -> CGRect {
+        applyFrame(target, to: window, appElement: appElement)
+        let actualSize = windowFrame(window)?.size ?? target.size
+        let fitted = WindowLayoutCalculator.fittedFrame(
+            desired: target,
+            action: action,
+            actualSize: actualSize,
+            in: visible,
+            gap: gap
+        )
+        if !framesClose(fitted, target, tolerance: 1) {
+            applyFrame(fitted, to: window, appElement: appElement)
+        }
+        return fitted
     }
 
     // MARK: - AXUIElement Helpers

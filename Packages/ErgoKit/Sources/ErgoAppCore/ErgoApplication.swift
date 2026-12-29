@@ -166,7 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func openSettings() {
         launcher.hide()
-        settingsController.show()
+        // 状态栏菜单/主菜单的 action 在菜单跟踪循环中触发，
+        // 延后到菜单关闭后再切换激活策略并显示窗口，避免首次点击无反应。
+        DispatchQueue.main.async { [weak self] in
+            self?.settingsController.show()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

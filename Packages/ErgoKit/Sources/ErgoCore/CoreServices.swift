@@ -36,9 +36,10 @@ public final class CoreServices {
         updates = UpdateBridge()
         let wmSettings = WindowManagerSettings(store: store, key: "ergo.window.settings", default: WindowManagerSettingsData())
         windowManagerSettings = wmSettings
-        windowManager = WindowManagerService(settings: wmSettings, hud: hud)
+        let wm = WindowManagerService(settings: wmSettings, hud: hud)
+        windowManager = wm
         let tpSettings = TrackpadSettings(store: store, key: "ergo.trackpad.settings", default: TrackpadSettingsData())
         trackpadSettings = tpSettings
-        trackpad = TrackpadGestureService(settings: tpSettings, hud: hud)
+        trackpad = TrackpadGestureService(settings: tpSettings, hud: hud, windowManager: wm)
     }
 }

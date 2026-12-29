@@ -384,13 +384,197 @@ public nonisolated struct TrackpadBinding: Identifiable, Codable, Equatable, Sen
     }
 }
 
+public nonisolated enum HotCorner: String, Codable, CaseIterable, Identifiable, Sendable {
+    case topLeft, topRight, bottomLeft, bottomRight
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .topLeft: "左上角"
+        case .topRight: "右上角"
+        case .bottomLeft: "左下角"
+        case .bottomRight: "右下角"
+        }
+    }
+
+    public var gesture: TrackpadGesture {
+        switch self {
+        case .topLeft: .oneFingerTapTopLeft
+        case .topRight: .oneFingerTapTopRight
+        case .bottomLeft: .oneFingerTapBottomLeft
+        case .bottomRight: .oneFingerTapBottomRight
+        }
+    }
+}
+
+public extension TrackpadGesture {
+    /// 若该手势对应触摸板四角之一，返回对应角。
+    var hotCorner: HotCorner? {
+        switch self {
+        case .oneFingerTapTopLeft: .topLeft
+        case .oneFingerTapTopRight: .topRight
+        case .oneFingerTapBottomLeft: .bottomLeft
+        case .oneFingerTapBottomRight: .bottomRight
+        default: nil
+        }
+    }
+}
+
+/// 触发角可配置的系统功能。
+public nonisolated enum HotCornerAction: String, Codable, CaseIterable, Identifiable, Sendable {
+    case none
+    case missionControl
+    case appExpose
+    case showDesktop
+    case lockScreen
+    case screenSaver
+    case screenshotArea
+    case screenshotScreen
+    case screenshotPanel
+    case spotlight
+    case nextSpace
+    case previousSpace
+    case windowLeftHalf
+    case windowRightHalf
+    case windowTopHalf
+    case windowBottomHalf
+    case windowMaximize
+    case windowRestore
+    case windowCenter
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .none: "无操作"
+        case .missionControl: "调度中心"
+        case .appExpose: "应用程序窗口 (Exposé)"
+        case .showDesktop: "显示桌面"
+        case .lockScreen: "锁定屏幕"
+        case .screenSaver: "启动屏幕保护程序"
+        case .screenshotArea: "区域截图"
+        case .screenshotScreen: "全屏截图"
+        case .screenshotPanel: "截屏与录屏工具"
+        case .spotlight: "聚焦搜索"
+        case .nextSpace: "切换到下一个桌面"
+        case .previousSpace: "切换到上一个桌面"
+        case .windowLeftHalf: "窗口：左半屏"
+        case .windowRightHalf: "窗口：右半屏"
+        case .windowTopHalf: "窗口：上半屏"
+        case .windowBottomHalf: "窗口：下半屏"
+        case .windowMaximize: "窗口：铺满全屏"
+        case .windowRestore: "窗口：恢复原状"
+        case .windowCenter: "窗口：居中"
+        }
+    }
+
+    public var windowAction: WindowAction? {
+        switch self {
+        case .windowLeftHalf: .leftHalf
+        case .windowRightHalf: .rightHalf
+        case .windowTopHalf: .topHalf
+        case .windowBottomHalf: .bottomHalf
+        case .windowMaximize: .maximize
+        case .windowRestore: .restore
+        case .windowCenter: .center
+        default: nil
+        }
+    }
+
+    public var keyCombo: KeyComboBinding? {
+        switch self {
+        case .missionControl:
+            KeyComboBinding(keyCode: UInt16(kVK_UpArrow), modifiers: .control)
+        case .appExpose:
+            KeyComboBinding(keyCode: UInt16(kVK_DownArrow), modifiers: .control)
+        case .showDesktop:
+            KeyComboBinding(keyCode: UInt16(kVK_F11), modifiers: [])
+        case .lockScreen:
+            KeyComboBinding(keyCode: UInt16(kVK_ANSI_Q), modifiers: [.control, .command])
+        case .screenshotArea:
+            KeyComboBinding(keyCode: UInt16(kVK_ANSI_4), modifiers: [.command, .shift])
+        case .screenshotScreen:
+            KeyComboBinding(keyCode: UInt16(kVK_ANSI_3), modifiers: [.command, .shift])
+        case .screenshotPanel:
+            KeyComboBinding(keyCode: UInt16(kVK_ANSI_5), modifiers: [.command, .shift])
+        case .spotlight:
+            KeyComboBinding(keyCode: UInt16(kVK_Space), modifiers: .command)
+        case .nextSpace:
+            KeyComboBinding(keyCode: UInt16(kVK_RightArrow), modifiers: .control)
+        case .previousSpace:
+            KeyComboBinding(keyCode: UInt16(kVK_LeftArrow), modifiers: .control)
+        default:
+            nil
+        }
+    }
+
+    public static var systemActions: [HotCornerAction] {
+        allCases.filter { $0 != .none && !$0.isWindowAction }
+    }
+
+    public static var windowActions: [HotCornerAction] {
+        allCases.filter(\.isWindowAction)
+    }
+
+    public var isWindowAction: Bool { windowAction != nil }
+}
+
+public nonisolated struct HotCornerConfig: Codable, Equatable, Sendable {
+    public var topLeft: HotCornerAction = .none
+    public var topRight: HotCornerAction = .none
+    public var bottomLeft: HotCornerAction = .none
+    public var bottomRight: HotCornerAction = .none
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        topLeft = try c.decodeIfPresent(HotCornerAction.self, forKey: .topLeft) ?? .none
+        topRight = try c.decodeIfPresent(HotCornerAction.self, forKey: .topRight) ?? .none
+        bottomLeft = try c.decodeIfPresent(HotCornerAction.self, forKey: .bottomLeft) ?? .none
+        bottomRight = try c.decodeIfPresent(HotCornerAction.self, forKey: .bottomRight) ?? .none
+    }
+
+    public subscript(corner: HotCorner) -> HotCornerAction {
+        get {
+            switch corner {
+            case .topLeft: topLeft
+            case .topRight: topRight
+            case .bottomLeft: bottomLeft
+            case .bottomRight: bottomRight
+            }
+        }
+        set {
+            switch corner {
+            case .topLeft: topLeft = newValue
+            case .topRight: topRight = newValue
+            case .bottomLeft: bottomLeft = newValue
+            case .bottomRight: bottomRight = newValue
+            }
+        }
+    }
+}
+
 public nonisolated struct TrackpadSettingsData: Codable, Equatable, Sendable {
     public var enabled: Bool = true
     public var showHUD: Bool = true
     public var swipeThreshold: Double = 0.14
     public var bindings: [TrackpadBinding] = TrackpadBinding.defaultPresets()
+    public var hotCornerEnabled: Bool = true
+    public var hotCorners: HotCornerConfig = HotCornerConfig()
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        showHUD = try c.decodeIfPresent(Bool.self, forKey: .showHUD) ?? true
+        swipeThreshold = try c.decodeIfPresent(Double.self, forKey: .swipeThreshold) ?? 0.14
+        bindings = try c.decodeIfPresent([TrackpadBinding].self, forKey: .bindings) ?? TrackpadBinding.defaultPresets()
+        hotCornerEnabled = try c.decodeIfPresent(Bool.self, forKey: .hotCornerEnabled) ?? true
+        hotCorners = try c.decodeIfPresent(HotCornerConfig.self, forKey: .hotCorners) ?? HotCornerConfig()
+    }
 }
 
 public typealias TrackpadSettings = SettingsBox<TrackpadSettingsData>
@@ -444,6 +628,8 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
     public var holdMaxMovement: Double = 0.075
     public var pinchThreshold: Double = 0.075
     public var cooldown: Double = 0.25
+    /// 两帧之间的时间间隔超过该阈值时，视为上一次触控已结束并重置状态机（防止休眠/设备异常导致状态卡死）。
+    public var frameGapResetThreshold: Double = 0.35
 
     private var active: [Int32: ActiveTouch] = [:]
     private var sessionStartTime: Double = 0
@@ -459,6 +645,7 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
     private var multiStartTime: Double = 0
 
     private var lastFireTime: Double = -10
+    private var lastFrameTimestamp: Double?
 
     public init() {}
 
@@ -475,6 +662,12 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
     /// 输入一帧触控数据，若识别到手势则返回该手势。
     public func process(_ frame: TouchFrame) -> TrackpadGesture? {
         let t = frame.timestamp
+        // 连续滑动时帧率约 60-125Hz；若出现明显时间断层，说明上一次触控已被系统截断
+        if let last = lastFrameTimestamp, (t - last) > frameGapResetThreshold, !active.isEmpty {
+            reset()
+        }
+        lastFrameTimestamp = t
+
         let incomingByID = Dictionary(uniqueKeysWithValues: frame.touches.map { ($0.id, $0) })
         let incomingIDs = Set(incomingByID.keys)
         let previousIDs = Set(active.keys)

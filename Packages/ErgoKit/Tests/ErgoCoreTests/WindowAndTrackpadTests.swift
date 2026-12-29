@@ -61,6 +61,56 @@ import ErgoPluginKit
         #expect(br == CGRect(x: 720, y: 437.5, width: 720, height: 412.5))
     }
 
+    @Test func fittedFrameWithMinWidthPinsEdgeInsteadOfOverflow() {
+        let visible = CGRect(x: 0, y: 25, width: 1440, height: 825)
+        let leftTarget = WindowLayoutCalculator.targetFrame(for: .leftHalf, in: visible, currentFrame: current)!
+        let fittedLeft = WindowLayoutCalculator.fittedFrame(
+            desired: leftTarget,
+            action: .leftHalf,
+            actualSize: CGSize(width: 900, height: 500),
+            in: visible
+        )
+        #expect(fittedLeft.width == 900)
+        #expect(fittedLeft.minX == visible.minX)
+        #expect(fittedLeft.maxX <= visible.maxX)
+
+        let rightTarget = WindowLayoutCalculator.targetFrame(for: .rightHalf, in: visible, currentFrame: current)!
+        let fittedRight = WindowLayoutCalculator.fittedFrame(
+            desired: rightTarget,
+            action: .rightHalf,
+            actualSize: CGSize(width: 900, height: 500),
+            in: visible
+        )
+        #expect(fittedRight.width == 900)
+        #expect(fittedRight.maxX == visible.maxX)
+        #expect(fittedRight.minX >= visible.minX)
+    }
+
+    @Test func fittedFrameWithMinHeightPinsVerticalEdges() {
+        let visible = CGRect(x: 0, y: 25, width: 1440, height: 825)
+        let topTarget = WindowLayoutCalculator.targetFrame(for: .topHalf, in: visible, currentFrame: current)!
+        let fittedTop = WindowLayoutCalculator.fittedFrame(
+            desired: topTarget,
+            action: .topHalf,
+            actualSize: CGSize(width: 1440, height: 600),
+            in: visible
+        )
+        #expect(fittedTop.height == 600)
+        #expect(fittedTop.minY == visible.minY)
+        #expect(fittedTop.maxY <= visible.maxY)
+
+        let bottomTarget = WindowLayoutCalculator.targetFrame(for: .bottomHalf, in: visible, currentFrame: current)!
+        let fittedBottom = WindowLayoutCalculator.fittedFrame(
+            desired: bottomTarget,
+            action: .bottomHalf,
+            actualSize: CGSize(width: 1440, height: 600),
+            in: visible
+        )
+        #expect(fittedBottom.height == 600)
+        #expect(fittedBottom.maxY == visible.maxY)
+        #expect(fittedBottom.minY >= visible.minY)
+    }
+
     @Test func moveToDisplayClampsToSmallerScreen() {
         let big = CGRect(x: 0, y: 25, width: 2560, height: 1415)
         let small = CGRect(x: 2560, y: 25, width: 1280, height: 775)
@@ -190,6 +240,25 @@ import ErgoPluginKit
         #expect(r.process(TouchFrame(timestamp: 2.30, touches: [])) == nil)
     }
 
+    @Test func stalledFrameGapRecoversFromStuckState() {
+        let r = TrackpadGestureRecognizer()
+        let index = TouchPoint(id: 1, x: 0.30, y: 0.55)
+        let ring = TouchPoint(id: 2, x: 0.70, y: 0.55)
+        let middle = TouchPoint(id: 3, x: 0.50, y: 0.60)
+
+        // 先触发一次 TipTap，随后模拟设备未发送抬手帧导致状态残留
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: [index, ring])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [index, ring])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.15, touches: [index, ring, middle])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.24, touches: [index, ring])) == .threeFingerTipTapMiddle)
+
+        // 时间断层 2 秒后重新两指轻拍，应自动重置旧状态并正常识别
+        let a = TouchPoint(id: 10, x: 0.40, y: 0.50)
+        let b = TouchPoint(id: 11, x: 0.60, y: 0.50)
+        #expect(r.process(TouchFrame(timestamp: 3.20, touches: [a, b])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.28, touches: [])) == .twoFingerTap)
+    }
+
     @Test func keyComboDisplayFormatting() {
         let closeTab = KeyComboBinding(keyCode: UInt16(kVK_ANSI_W), modifiers: .command)
         #expect(closeTab.displayString == "⌘W")
@@ -207,5 +276,48 @@ import ErgoPluginKit
         #expect(Permission.fullDiskAccess.supportsDragGrant)
         #expect(Permission.screenRecording.supportsDragGrant)
         #expect(!Permission.pasteboard.supportsDragGrant)
+    }
+}
+
+@Suite struct HotCornerTests {
+    @Test func cornerGestureMapping() {
+        #expect(TrackpadGesture.oneFingerTapTopLeft.hotCorner == .topLeft)
+        #expect(TrackpadGesture.oneFingerTapTopRight.hotCorner == .topRight)
+        #expect(TrackpadGesture.oneFingerTapBottomLeft.hotCorner == .bottomLeft)
+        #expect(TrackpadGesture.oneFingerTapBottomRight.hotCorner == .bottomRight)
+        #expect(TrackpadGesture.threeFingerTipTapMiddle.hotCorner == nil)
+    }
+
+    @Test func hotCornerConfigSubscriptAndRoundTrip() throws {
+        var config = HotCornerConfig()
+        #expect(config[.topLeft] == .none)
+        config[.topLeft] = .missionControl
+        config[.topRight] = .windowLeftHalf
+        config[.bottomLeft] = .lockScreen
+        config[.bottomRight] = .screenshotArea
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(HotCornerConfig.self, from: data)
+        #expect(decoded == config)
+        #expect(decoded[.topRight] == .windowLeftHalf)
+    }
+
+    @Test func hotCornerActionMapping() {
+        #expect(HotCornerAction.missionControl.keyCombo != nil)
+        #expect(HotCornerAction.windowLeftHalf.windowAction == .leftHalf)
+        #expect(HotCornerAction.windowMaximize.windowAction == .maximize)
+        #expect(HotCornerAction.none.windowAction == nil)
+        #expect(HotCornerAction.none.keyCombo == nil)
+        #expect(!HotCornerAction.systemActions.contains(.none))
+        #expect(HotCornerAction.windowActions.contains(.windowMaximize))
+    }
+
+    @Test func trackpadSettingsDecodeWithoutHotCornerKeys() throws {
+        let oldJSON = """
+        {"enabled":true,"showHUD":true,"swipeThreshold":0.14,"bindings":[]}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(TrackpadSettingsData.self, from: oldJSON)
+        #expect(decoded.hotCornerEnabled == true)
+        #expect(decoded.hotCorners == HotCornerConfig())
+        #expect(decoded.swipeThreshold == 0.14)
     }
 }

@@ -54,6 +54,7 @@ private enum MultitouchRuntime {
     typealias UnregisterCallbackFn = @convention(c) (MTDeviceRef, MTContactCallback) -> Void
     typealias StartFn = @convention(c) (MTDeviceRef, Int32) -> Void
     typealias StopFn = @convention(c) (MTDeviceRef) -> Void
+    typealias IsRunningFn = @convention(c) (MTDeviceRef) -> Bool
 
     nonisolated(unsafe) static let handle: UnsafeMutableRawPointer? = dlopen(
         "/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",
@@ -66,6 +67,7 @@ private enum MultitouchRuntime {
     static let unregisterCallback: UnregisterCallbackFn? = load("MTUnregisterContactFrameCallback")
     static let start: StartFn? = load("MTDeviceStart")
     static let stop: StopFn? = load("MTDeviceStop")
+    static let isRunning: IsRunningFn? = load("MTDeviceIsRunning")
 
     static var isAvailable: Bool {
         handle != nil && registerCallback != nil && start != nil && stop != nil
@@ -179,6 +181,20 @@ private final class MultitouchDeviceMonitor {
         MultitouchCallbackRouter.shared.setHandler(nil)
         isRunning = false
     }
+
+    /// 所有已注册的触控板设备是否仍处于运行状态。
+    func areDevicesRunning() -> Bool {
+        guard !devices.isEmpty else { return false }
+        guard let isRunningFn = MultitouchRuntime.isRunning else { return true }
+        return devices.allSatisfy { isRunningFn($0) }
+    }
+
+    /// 系统当前触控板数量与已注册数量是否不一致（外接设备热插拔/休眠重连）。
+    func hasDeviceListChanged() -> Bool {
+        guard devices.count > 0 else { return true }
+        guard let listFn = MultitouchRuntime.createList, let cfArr = listFn()?.takeRetainedValue() else { return false }
+        return CFArrayGetCount(cfArr) != devices.count
+    }
 }
 
 // MARK: - Key Combo Synthesizer
@@ -216,15 +232,17 @@ public nonisolated enum KeyComboSynthesizer {
 public final class TrackpadGestureService {
     public let settings: TrackpadSettings
     private let hud: any HUDPresenting
+    private let windowManager: WindowManagerService?
     private let monitor = MultitouchDeviceMonitor()
     private let recognizerQueue = DispatchQueue(label: "com.jrainlau.ergo.trackpad.recognizer", qos: .userInteractive)
     private let recognizer = TrackpadGestureRecognizer()
-    private var wakeObserver: NSObjectProtocol?
+    private var wakeObservers: [NSObjectProtocol] = []
 
     public private(set) var liveTouches: [TouchPoint] = []
     public private(set) var lastRecognizedGesture: TrackpadGesture?
     public private(set) var lastRecognizedAt: Date?
     public private(set) var highlightedBindingIDs: Set<UUID> = []
+    public private(set) var highlightedHotCorner: HotCorner?
     public private(set) var isMonitoring: Bool = false
     public private(set) var connectedDeviceCount: Int = 0
     public var isPreviewActive: Bool = false {
@@ -232,6 +250,7 @@ public final class TrackpadGestureService {
             if !isPreviewActive {
                 highlightClearTask?.cancel()
                 highlightedBindingIDs.removeAll()
+                highlightedHotCorner = nil
             }
             syncMonitoring()
         }
@@ -239,20 +258,32 @@ public final class TrackpadGestureService {
     /// 当用户正在设置页录制快捷键时暂停触发手势。
     public var isRecordingShortcut: Bool = false
     private var highlightClearTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
+    private var lastFrameAt: Date?
+    private var lastFrameHadTouches: Bool = false
+    private var liveTouchOrder: [Int32] = []
+    private var lastAutoRestartAt: Date = .distantPast
+    private var wakeRestartTask: Task<Void, Never>?
 
     public var isHardwareSupported: Bool { monitor.isSupported }
 
-    public init(settings: TrackpadSettings, hud: any HUDPresenting) {
+    public init(settings: TrackpadSettings, hud: any HUDPresenting, windowManager: WindowManagerService? = nil) {
         self.settings = settings
         self.hud = hud
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.restartIfNeeded()
+        self.windowManager = windowManager
+        let center = NSWorkspace.shared.notificationCenter
+        let names: [Notification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ]
+        for name in names {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.scheduleWakeRestart()
+                }
             }
+            wakeObservers.append(token)
         }
     }
 
@@ -263,32 +294,56 @@ public final class TrackpadGestureService {
         }
 
         let shouldRun = settings.value.enabled || isPreviewActive
-        if shouldRun && !monitor.isRunning {
-            startMonitor()
-        } else if !shouldRun && monitor.isRunning {
-            monitor.stop()
-            isMonitoring = false
-            connectedDeviceCount = 0
-            liveTouches = []
+        if shouldRun {
+            if !monitor.isRunning {
+                startMonitor()
+            }
+            startWatchdog()
+        } else {
+            stop()
         }
     }
 
     public func restartIfNeeded() {
         guard settings.value.enabled || isPreviewActive else { return }
         startMonitor()
+        startWatchdog()
     }
 
     public func stop() {
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        wakeRestartTask?.cancel()
+        wakeRestartTask = nil
         monitor.stop()
         isMonitoring = false
         connectedDeviceCount = 0
         liveTouches = []
+        liveTouchOrder = []
+        lastFrameAt = nil
+        lastFrameHadTouches = false
+    }
+
+    /// 休眠唤醒后延迟重启，等待 HID/触控板服务就绪，并做防抖。
+    private func scheduleWakeRestart() {
+        guard settings.value.enabled || isPreviewActive else { return }
+        wakeRestartTask?.cancel()
+        wakeRestartTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, let self else { return }
+            self.startMonitor()
+            self.startWatchdog()
+        }
     }
 
     private func startMonitor() {
         let recognizer = self.recognizer
         let queue = self.recognizerQueue
         recognizer.reset()
+        lastFrameAt = nil
+        lastFrameHadTouches = false
+        liveTouchOrder = []
+        liveTouches = []
 
         monitor.start { [weak self] frame in
             queue.async { [weak self] in
@@ -296,8 +351,10 @@ public final class TrackpadGestureService {
                 let touches = frame.touches
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    self.lastFrameAt = Date()
+                    self.lastFrameHadTouches = !touches.isEmpty
                     if self.isPreviewActive {
-                        self.liveTouches = touches
+                        self.updateLiveTouches(touches)
                     }
                     if let gesture {
                         self.handleRecognized(gesture)
@@ -309,11 +366,63 @@ public final class TrackpadGestureService {
         connectedDeviceCount = monitor.deviceCount
     }
 
+    /// 按落指先后顺序维护触点编号：第一个落下的手指始终为 1，新落下的手指依次递增。
+    private func updateLiveTouches(_ touches: [TouchPoint]) {
+        let ids = touches.map(\.id)
+        let idSet = Set(ids)
+        liveTouchOrder.removeAll { !idSet.contains($0) }
+        for id in ids where !liveTouchOrder.contains(id) {
+            liveTouchOrder.append(id)
+        }
+        let orderIndex = Dictionary(uniqueKeysWithValues: liveTouchOrder.enumerated().map { ($1, $0) })
+        liveTouches = touches.sorted {
+            (orderIndex[$0.id] ?? Int.max) < (orderIndex[$1.id] ?? Int.max)
+        }
+    }
+
+    /// 心跳看门狗：设备回调静默失效（如长时间运行、休眠唤醒、外接设备重枚举）时自动重建连接。
+    private func startWatchdog() {
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { break }
+                tick += 1
+                let shouldRun = self.settings.value.enabled || self.isPreviewActive
+                guard shouldRun else { break }
+
+                let now = Date()
+                let devicesRunning = self.monitor.deviceCount > 0 && self.monitor.areDevicesRunning()
+                let countChanged = tick % 5 == 0 && self.monitor.deviceCount > 0 && self.monitor.hasDeviceListChanged()
+                let framesStalled: Bool = {
+                    guard self.lastFrameHadTouches, let last = self.lastFrameAt else { return false }
+                    return now.timeIntervalSince(last) > 1.2
+                }()
+
+                if (!devicesRunning || countChanged || framesStalled), now.timeIntervalSince(self.lastAutoRestartAt) >= 2.0 {
+                    self.lastAutoRestartAt = now
+                    self.startMonitor()
+                }
+            }
+        }
+    }
+
     private func handleRecognized(_ gesture: TrackpadGesture) {
         lastRecognizedGesture = gesture
         lastRecognizedAt = Date()
 
         guard !isRecordingShortcut else { return }
+
+        // 触摸板四角轻拍优先作为“触发角”处理
+        if settings.value.hotCornerEnabled, let corner = gesture.hotCorner {
+            let cornerAction = settings.value.hotCorners[corner]
+            if cornerAction != .none {
+                handleHotCorner(corner, action: cornerAction)
+                return
+            }
+        }
+
         let matched = settings.value.bindings.filter { $0.enabled && $0.gesture == gesture }
         guard !matched.isEmpty else { return }
 
@@ -335,8 +444,47 @@ public final class TrackpadGestureService {
         }
     }
 
+    private func handleHotCorner(_ corner: HotCorner, action: HotCornerAction) {
+        if isPreviewActive && NSApp.isActive {
+            flashHotCorner(corner)
+            return
+        }
+        executeHotCornerAction(action)
+    }
+
+    private func executeHotCornerAction(_ action: HotCornerAction) {
+        if let windowAction = action.windowAction {
+            windowManager?.perform(windowAction)
+            return
+        }
+        if let combo = action.keyCombo {
+            guard AXIsProcessTrusted() else {
+                hud.show("需要“辅助功能”权限才能触发系统功能", symbol: "lock.shield")
+                return
+            }
+            _ = KeyComboSynthesizer.send(combo)
+            return
+        }
+        if action == .screenSaver {
+            let url = URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app")
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func flashHotCorner(_ corner: HotCorner) {
+        highlightClearTask?.cancel()
+        highlightedBindingIDs.removeAll()
+        highlightedHotCorner = corner
+        highlightClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, let self else { return }
+            self.highlightedHotCorner = nil
+        }
+    }
+
     private func flashBindings(_ ids: [UUID]) {
         highlightClearTask?.cancel()
+        highlightedHotCorner = nil
         highlightedBindingIDs = Set(ids)
         highlightClearTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(900))
