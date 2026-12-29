@@ -15,7 +15,7 @@ public enum Permission: String, Sendable, Codable, CaseIterable, Hashable {
 
     public var detail: String {
         switch self {
-        case .accessibility: "用于向前台应用模拟 ⌘V 粘贴"
+        case .accessibility: "用于自动粘贴、窗口管理与触摸板组合键触发"
         case .inputMonitoring: "用于监听“双击修饰键”快捷键"
         case .fullDiskAccess: "可选，用于搜索受保护的目录"
         case .pasteboard: "用于记录剪贴板历史"

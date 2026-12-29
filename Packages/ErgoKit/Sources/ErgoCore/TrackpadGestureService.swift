@@ -1,0 +1,347 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Darwin
+import Foundation
+import OSLog
+import ErgoPluginKit
+
+// MARK: - MultitouchSupport.framework Dynamic Bridge
+
+private nonisolated struct MTPoint {
+    var x: Float
+    var y: Float
+}
+
+private nonisolated struct MTVector {
+    var position: MTPoint
+    var velocity: MTPoint
+}
+
+/// 64-bit macOS MultitouchSupport.framework 规范 96-byte 触控数据结构。
+private nonisolated struct MTTouch {
+    var frame: Int32
+    var timestamp: Double
+    var identifier: Int32
+    var state: Int32
+    var fingerID: Int32
+    var handID: Int32
+    var normalizedVector: MTVector
+    var size: Float
+    var unknown0: Int32
+    var angle: Float
+    var majorAxis: Float
+    var minorAxis: Float
+    var absoluteVector: MTVector
+    var unknown1: Int32
+    var unknown2: Int32
+    var zDensity: Float
+}
+
+private typealias MTDeviceRef = UnsafeMutableRawPointer
+private typealias MTContactCallback = @convention(c) (
+    UnsafeMutableRawPointer?,
+    UnsafeMutableRawPointer?,
+    Int32,
+    Double,
+    Int32
+) -> Int32
+
+private enum MultitouchRuntime {
+    typealias CreateListFn = @convention(c) () -> Unmanaged<CFArray>?
+    typealias CreateDefaultFn = @convention(c) () -> MTDeviceRef?
+    typealias RegisterCallbackFn = @convention(c) (MTDeviceRef, MTContactCallback) -> Void
+    typealias UnregisterCallbackFn = @convention(c) (MTDeviceRef, MTContactCallback) -> Void
+    typealias StartFn = @convention(c) (MTDeviceRef, Int32) -> Void
+    typealias StopFn = @convention(c) (MTDeviceRef) -> Void
+
+    nonisolated(unsafe) static let handle: UnsafeMutableRawPointer? = dlopen(
+        "/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",
+        RTLD_LAZY
+    )
+
+    static let createList: CreateListFn? = load("MTDeviceCreateList")
+    static let createDefault: CreateDefaultFn? = load("MTDeviceCreateDefault")
+    static let registerCallback: RegisterCallbackFn? = load("MTRegisterContactFrameCallback")
+    static let unregisterCallback: UnregisterCallbackFn? = load("MTUnregisterContactFrameCallback")
+    static let start: StartFn? = load("MTDeviceStart")
+    static let stop: StopFn? = load("MTDeviceStop")
+
+    static var isAvailable: Bool {
+        handle != nil && registerCallback != nil && start != nil && stop != nil
+    }
+
+    private static func load<T>(_ symbol: String) -> T? {
+        guard let handle, let sym = dlsym(handle, symbol) else { return nil }
+        return unsafeBitCast(sym, to: T.self)
+    }
+}
+
+/// 线程安全桥接 C 回调到当前活动的 MultitouchBridge 实例。
+private nonisolated final class MultitouchCallbackRouter: @unchecked Sendable {
+    static let shared = MultitouchCallbackRouter()
+    private let lock = NSLock()
+    private var handler: (@Sendable (TouchFrame) -> Void)?
+
+    func setHandler(_ handler: (@Sendable (TouchFrame) -> Void)?) {
+        lock.lock()
+        self.handler = handler
+        lock.unlock()
+    }
+
+    func emit(_ frame: TouchFrame) {
+        lock.lock()
+        let current = handler
+        lock.unlock()
+        current?(frame)
+    }
+}
+
+private nonisolated let mtGlobalCallback: MTContactCallback = { _, rawTouchesPtr, count, timestamp, _ in
+    var points: [TouchPoint] = []
+    if let rawTouchesPtr, count > 0 {
+        let touchesPtr = rawTouchesPtr.assumingMemoryBound(to: MTTouch.self)
+        points.reserveCapacity(Int(count))
+        for i in 0..<Int(count) {
+            let touch = touchesPtr[i]
+            // MultitouchSupport MTTouchState:
+            // 0=NotTracking, 1=StartInRange, 2=HoverInRange,
+            // 3=MakeTouch, 4=Touching, 5=BreakTouch, 6=LingerInRange, 7=OutOfRange
+            if touch.state == 3 || touch.state == 4 {
+                let x = Double(touch.normalizedVector.position.x)
+                let y = Double(touch.normalizedVector.position.y)
+                if x.isFinite && y.isFinite {
+                    points.append(TouchPoint(
+                        id: touch.identifier,
+                        x: min(max(x, 0), 1),
+                        y: min(max(y, 0), 1),
+                        size: Double(max(touch.size, 0.2))
+                    ))
+                }
+            }
+        }
+    }
+    MultitouchCallbackRouter.shared.emit(TouchFrame(timestamp: timestamp, touches: points))
+    return 0
+}
+
+private final class MultitouchDeviceMonitor {
+    /// 持有 CFArray（或单设备）引用，避免 MTDeviceRef 在离开作用域后立即被释放导致回调失效。
+    private var retainedList: CFArray?
+    private var retainedDefaultDevice: AnyObject?
+    private var devices: [MTDeviceRef] = []
+    private(set) var isRunning = false
+    private let log = Logger(subsystem: ErgoPaths.bundleID, category: "multitouch")
+
+    var isSupported: Bool { MultitouchRuntime.isAvailable }
+    var deviceCount: Int { devices.count }
+
+    func start(onFrame: @escaping @Sendable (TouchFrame) -> Void) {
+        stop()
+        guard MultitouchRuntime.isAvailable else {
+            log.warning("MultitouchSupport.framework unavailable on this machine")
+            return
+        }
+
+        MultitouchCallbackRouter.shared.setHandler(onFrame)
+
+        var found: [MTDeviceRef] = []
+        if let listFn = MultitouchRuntime.createList, let cfArr = listFn()?.takeRetainedValue() {
+            retainedList = cfArr
+            let count = CFArrayGetCount(cfArr)
+            for i in 0..<count {
+                if let ptr = CFArrayGetValueAtIndex(cfArr, i) {
+                    found.append(UnsafeMutableRawPointer(mutating: ptr))
+                }
+            }
+        } else if let defaultFn = MultitouchRuntime.createDefault, let dev = defaultFn() {
+            retainedDefaultDevice = Unmanaged<AnyObject>.fromOpaque(dev).takeRetainedValue()
+            found.append(dev)
+        }
+
+        for dev in found {
+            MultitouchRuntime.registerCallback?(dev, mtGlobalCallback)
+            MultitouchRuntime.start?(dev, 0)
+        }
+        devices = found
+        isRunning = !found.isEmpty
+        log.info("multitouch monitor started on \(found.count) device(s)")
+    }
+
+    func stop() {
+        for dev in devices {
+            MultitouchRuntime.unregisterCallback?(dev, mtGlobalCallback)
+            MultitouchRuntime.stop?(dev)
+        }
+        devices.removeAll()
+        retainedList = nil
+        retainedDefaultDevice = nil
+        MultitouchCallbackRouter.shared.setHandler(nil)
+        isRunning = false
+    }
+}
+
+// MARK: - Key Combo Synthesizer
+
+public nonisolated enum KeyComboSynthesizer {
+    public static func cgFlags(for modifiers: ModifierSet) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        if modifiers.contains(.command) { flags.insert(.maskCommand) }
+        if modifiers.contains(.shift) { flags.insert(.maskShift) }
+        if modifiers.contains(.option) { flags.insert(.maskAlternate) }
+        if modifiers.contains(.control) { flags.insert(.maskControl) }
+        return flags
+    }
+
+    public static func send(_ combo: KeyComboBinding) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let src = CGEventSource(stateID: .combinedSessionState)
+        let flags = cgFlags(for: combo.modifiers)
+        let code = CGKeyCode(combo.keyCode)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)
+        else { return false }
+        down.flags = flags
+        up.flags = flags
+        down.post(tap: .cgSessionEventTap)
+        up.post(tap: .cgSessionEventTap)
+        return true
+    }
+}
+
+// MARK: - Trackpad Gesture Service
+
+@MainActor
+@Observable
+public final class TrackpadGestureService {
+    public let settings: TrackpadSettings
+    private let hud: any HUDPresenting
+    private let monitor = MultitouchDeviceMonitor()
+    private let recognizerQueue = DispatchQueue(label: "com.jrainlau.ergo.trackpad.recognizer", qos: .userInteractive)
+    private let recognizer = TrackpadGestureRecognizer()
+    private var wakeObserver: NSObjectProtocol?
+
+    public private(set) var liveTouches: [TouchPoint] = []
+    public private(set) var lastRecognizedGesture: TrackpadGesture?
+    public private(set) var lastRecognizedAt: Date?
+    public private(set) var highlightedBindingIDs: Set<UUID> = []
+    public private(set) var isMonitoring: Bool = false
+    public private(set) var connectedDeviceCount: Int = 0
+    public var isPreviewActive: Bool = false {
+        didSet {
+            if !isPreviewActive {
+                highlightClearTask?.cancel()
+                highlightedBindingIDs.removeAll()
+            }
+            syncMonitoring()
+        }
+    }
+    /// 当用户正在设置页录制快捷键时暂停触发手势。
+    public var isRecordingShortcut: Bool = false
+    private var highlightClearTask: Task<Void, Never>?
+
+    public var isHardwareSupported: Bool { monitor.isSupported }
+
+    public init(settings: TrackpadSettings, hud: any HUDPresenting) {
+        self.settings = settings
+        self.hud = hud
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.restartIfNeeded()
+            }
+        }
+    }
+
+    public func syncMonitoring() {
+        let threshold = settings.value.swipeThreshold
+        recognizerQueue.async { [recognizer] in
+            recognizer.swipeThreshold = threshold
+        }
+
+        let shouldRun = settings.value.enabled || isPreviewActive
+        if shouldRun && !monitor.isRunning {
+            startMonitor()
+        } else if !shouldRun && monitor.isRunning {
+            monitor.stop()
+            isMonitoring = false
+            connectedDeviceCount = 0
+            liveTouches = []
+        }
+    }
+
+    public func restartIfNeeded() {
+        guard settings.value.enabled || isPreviewActive else { return }
+        startMonitor()
+    }
+
+    public func stop() {
+        monitor.stop()
+        isMonitoring = false
+        connectedDeviceCount = 0
+        liveTouches = []
+    }
+
+    private func startMonitor() {
+        let recognizer = self.recognizer
+        let queue = self.recognizerQueue
+        recognizer.reset()
+
+        monitor.start { [weak self] frame in
+            queue.async { [weak self] in
+                let gesture = recognizer.process(frame)
+                let touches = frame.touches
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.isPreviewActive {
+                        self.liveTouches = touches
+                    }
+                    if let gesture {
+                        self.handleRecognized(gesture)
+                    }
+                }
+            }
+        }
+        isMonitoring = monitor.isRunning
+        connectedDeviceCount = monitor.deviceCount
+    }
+
+    private func handleRecognized(_ gesture: TrackpadGesture) {
+        lastRecognizedGesture = gesture
+        lastRecognizedAt = Date()
+
+        guard !isRecordingShortcut else { return }
+        let matched = settings.value.bindings.filter { $0.enabled && $0.gesture == gesture }
+        guard !matched.isEmpty else { return }
+
+        // 在设置页测试时，只高亮对应规则行，不实际触发系统组合键
+        if isPreviewActive && NSApp.isActive {
+            flashBindings(matched.map(\.id))
+            return
+        }
+
+        guard settings.value.enabled else { return }
+
+        guard AXIsProcessTrusted() else {
+            hud.show("需要“辅助功能”权限才能触发触摸板组合键", symbol: "lock.shield")
+            return
+        }
+
+        for binding in matched {
+            _ = KeyComboSynthesizer.send(binding.keyCombo)
+        }
+    }
+
+    private func flashBindings(_ ids: [UUID]) {
+        highlightClearTask?.cancel()
+        highlightedBindingIDs = Set(ids)
+        highlightClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, let self else { return }
+            self.highlightedBindingIDs.removeAll()
+        }
+    }
+}

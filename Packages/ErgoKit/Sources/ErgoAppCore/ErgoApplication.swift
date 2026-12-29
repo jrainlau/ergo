@@ -63,9 +63,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updater.start()
 
         applySettings()
+        services.windowManager.syncHotkeys()
+        services.trackpad.syncMonitoring()
         observeContinuously(
             track: { [weak self] in _ = self?.services.appSettings.value },
             perform: { [weak self] in self?.applySettings() }
+        )
+        observeContinuously(
+            track: { [weak self] in _ = self?.services.windowManagerSettings.value },
+            perform: { [weak self] in self?.services.windowManager.syncHotkeys() }
+        )
+        observeContinuously(
+            track: { [weak self] in _ = self?.services.trackpadSettings.value },
+            perform: { [weak self] in self?.services.trackpad.syncMonitoring() }
         )
 
         #if DEBUG

@@ -4,6 +4,8 @@ import CoreGraphics
 import ErgoPluginKit
 
 public final class PermissionService: PermissionServicing {
+    private let dragHelper = PermissionDragHelperController()
+
     public init() {}
 
     public func status(_ permission: Permission) -> PermissionStatus {
@@ -58,6 +60,17 @@ public final class PermissionService: PermissionServicing {
             ? "x-apple.systempreferences:com.apple.preference.security"
             : "x-apple.systempreferences:com.apple.preference.security?\(anchor)"
         if let url = URL(string: s) { NSWorkspace.shared.open(url) }
+        if permission.supportsDragGrant {
+            dragHelper.show(for: permission, service: self)
+        }
+    }
+
+    public func showDragHelper(for permission: Permission) {
+        dragHelper.show(for: permission, service: self)
+    }
+
+    public func dismissDragHelper() {
+        dragHelper.dismiss()
     }
 
     /// 重启 App（输入监控授权后通常需要）。

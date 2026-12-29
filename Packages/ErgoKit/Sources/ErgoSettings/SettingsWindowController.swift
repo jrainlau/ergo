@@ -5,6 +5,7 @@ import ErgoPluginKit
 
 public enum SettingsPage: Hashable {
     case general, appearance, permissions
+    case windowManagement, trackpad
     case plugin(PluginID)
     case about
 }

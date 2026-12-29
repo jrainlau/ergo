@@ -55,11 +55,34 @@ struct PermissionsPage: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             Form {
                 Section {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.1))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(Color.accentColor.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                                )
+                                .frame(width: 48, height: 48)
+                            DraggableAppIcon(size: 36)
+                                .frame(width: 36, height: 36)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("拖拽快捷授权")
+                                .font(.headline)
+                            Text("点击任意「打开系统设置」后，系统设置窗口下方会自动弹出拖拽浮窗；也可直接按住左侧图标拖入系统设置列表。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                Section {
                     ForEach(Permission.allCases, id: \.self) { p in
                         PermissionRowView(
                             permission: p,
                             status: services.permissions.status(p),
-                            usedBy: host.registrations.filter { $0.manifest.permissions.contains { $0.permission == p } }.map(\.manifest.name),
+                            usedBy: usedBy(for: p),
                             services: services
                         )
                     }
@@ -73,5 +96,15 @@ struct PermissionsPage: View {
             .formStyle(.grouped)
         }
         .navigationTitle("权限")
+    }
+
+    private func usedBy(for permission: Permission) -> [String] {
+        var names = host.registrations
+            .filter { $0.manifest.permissions.contains { $0.permission == permission } }
+            .map(\.manifest.name)
+        if permission == .accessibility {
+            names.append(contentsOf: ["窗口管理", "触摸板手势"])
+        }
+        return names
     }
 }

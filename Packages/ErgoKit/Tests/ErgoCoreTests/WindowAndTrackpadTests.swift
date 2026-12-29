@@ -1,0 +1,211 @@
+import Carbon.HIToolbox
+import CoreGraphics
+import Foundation
+import Testing
+import ErgoPluginKit
+@testable import ErgoCore
+
+@Suite struct WindowLayoutCalculatorTests {
+    let visible = CGRect(x: 0, y: 25, width: 1440, height: 825)
+    let current = CGRect(x: 200, y: 150, width: 800, height: 500)
+
+    @Test func appKitToQuartzPrimaryAndSecondary() {
+        // 主屏 1440x900：顶部菜单栏 25，底部 Dock 50 -> AppKit visible = (0, 50, 1440, 825)
+        let primary = WindowLayoutCalculator.appKitToQuartz(
+            CGRect(x: 0, y: 50, width: 1440, height: 825),
+            primaryScreenHeight: 900
+        )
+        #expect(primary == CGRect(x: 0, y: 25, width: 1440, height: 825))
+
+        // 主屏上方副屏 1920x1080，菜单栏 25 -> AppKit visible = (0, 900, 1920, 1055)
+        let above = WindowLayoutCalculator.appKitToQuartz(
+            CGRect(x: 0, y: 900, width: 1920, height: 1055),
+            primaryScreenHeight: 900
+        )
+        #expect(above == CGRect(x: 0, y: -1055, width: 1920, height: 1055))
+    }
+
+    @Test func halvesAndMaximizeWithoutGap() {
+        #expect(WindowLayoutCalculator.targetFrame(for: .leftHalf, in: visible, currentFrame: current)
+            == CGRect(x: 0, y: 25, width: 720, height: 825))
+        #expect(WindowLayoutCalculator.targetFrame(for: .rightHalf, in: visible, currentFrame: current)
+            == CGRect(x: 720, y: 25, width: 720, height: 825))
+        #expect(WindowLayoutCalculator.targetFrame(for: .topHalf, in: visible, currentFrame: current)
+            == CGRect(x: 0, y: 25, width: 1440, height: 412.5))
+        #expect(WindowLayoutCalculator.targetFrame(for: .bottomHalf, in: visible, currentFrame: current)
+            == CGRect(x: 0, y: 437.5, width: 1440, height: 412.5))
+        #expect(WindowLayoutCalculator.targetFrame(for: .maximize, in: visible, currentFrame: current)
+            == visible)
+    }
+
+    @Test func halvesWithGapHaveExactSpacing() {
+        let left = WindowLayoutCalculator.targetFrame(for: .leftHalf, in: visible, currentFrame: current, gap: 10)!
+        let right = WindowLayoutCalculator.targetFrame(for: .rightHalf, in: visible, currentFrame: current, gap: 10)!
+        #expect(left.minX == 10)
+        #expect(left.minY == 35)
+        #expect(right.minX - left.maxX == 10)
+        #expect(visible.maxX - right.maxX == 10)
+        #expect(left.width == right.width)
+    }
+
+    @Test func centerAndQuarters() {
+        let centered = WindowLayoutCalculator.targetFrame(for: .center, in: visible, currentFrame: current)!
+        #expect(centered.width == 800)
+        #expect(centered.height == 500)
+        #expect(centered.midX == visible.midX)
+        #expect(centered.midY == visible.midY)
+
+        let tl = WindowLayoutCalculator.targetFrame(for: .topLeft, in: visible, currentFrame: current)!
+        let br = WindowLayoutCalculator.targetFrame(for: .bottomRight, in: visible, currentFrame: current)!
+        #expect(tl == CGRect(x: 0, y: 25, width: 720, height: 412.5))
+        #expect(br == CGRect(x: 720, y: 437.5, width: 720, height: 412.5))
+    }
+
+    @Test func moveToDisplayClampsToSmallerScreen() {
+        let big = CGRect(x: 0, y: 25, width: 2560, height: 1415)
+        let small = CGRect(x: 2560, y: 25, width: 1280, height: 775)
+        let oversizedWindow = CGRect(x: 100, y: 100, width: 1600, height: 900)
+        let moved = WindowLayoutCalculator.moveToDisplay(currentFrame: oversizedWindow, from: big, to: small)
+        #expect(moved.width == 1280)
+        #expect(moved.height == 775)
+        #expect(moved.minX >= small.minX && moved.maxX <= small.maxX)
+        #expect(moved.minY >= small.minY && moved.maxY <= small.maxY)
+    }
+}
+
+@Suite struct TrackpadGestureRecognizerTests {
+    @Test func oneFingerCornerTapsAndIgnoreCenter() {
+        let r = TrackpadGestureRecognizer()
+
+        // 普通中心单指轻拍不应误触发
+        #expect(r.process(TouchFrame(timestamp: 1.0, touches: [TouchPoint(id: 1, x: 0.5, y: 0.5)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.08, touches: [])) == nil)
+
+        // 左上角轻拍
+        #expect(r.process(TouchFrame(timestamp: 2.0, touches: [TouchPoint(id: 2, x: 0.08, y: 0.92)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.08, touches: [])) == .oneFingerTapTopLeft)
+
+        // 右下角轻拍
+        #expect(r.process(TouchFrame(timestamp: 3.0, touches: [TouchPoint(id: 3, x: 0.92, y: 0.08)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.08, touches: [])) == .oneFingerTapBottomRight)
+    }
+
+    @Test func threeFingerTipTapMiddleHoldIndexAndRingTapMiddle() {
+        let r = TrackpadGestureRecognizer()
+        let index = TouchPoint(id: 1, x: 0.30, y: 0.55)
+        let ring = TouchPoint(id: 2, x: 0.70, y: 0.55)
+        let middle = TouchPoint(id: 3, x: 0.50, y: 0.60)
+
+        // 1. 食指与无名指先放上并稳定保持
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: [index, ring])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [index, ring])) == nil)
+
+        // 2. 中指在中间落下并快速抬起
+        #expect(r.process(TouchFrame(timestamp: 1.15, touches: [index, ring, middle])) == nil)
+        let detected = r.process(TouchFrame(timestamp: 1.24, touches: [index, ring]))
+        #expect(detected == .threeFingerTipTapMiddle)
+
+        // 3. 随后抬起食指与无名指，不应再次误触发双指/三指轻拍
+        #expect(r.process(TouchFrame(timestamp: 1.35, touches: [])) == nil)
+    }
+
+    @Test func twoFingerTipTapLeftAndRight() {
+        let r = TrackpadGestureRecognizer()
+        let left = TouchPoint(id: 1, x: 0.35, y: 0.5)
+        let right = TouchPoint(id: 2, x: 0.65, y: 0.5)
+
+        // 固定左指，敲击右指
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: [left])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [left])) == .twoFingerTipTapRight)
+        #expect(r.process(TouchFrame(timestamp: 1.30, touches: [])) == nil)
+
+        // 固定右指，敲击左指
+        #expect(r.process(TouchFrame(timestamp: 2.00, touches: [right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.12, touches: [left, right])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.20, touches: [right])) == .twoFingerTipTapLeft)
+        #expect(r.process(TouchFrame(timestamp: 2.30, touches: [])) == nil)
+    }
+
+    @Test func fourFingerTipTapAndSimultaneousTap() {
+        let r = TrackpadGestureRecognizer()
+        let f1 = TouchPoint(id: 1, x: 0.20, y: 0.5)
+        let f2 = TouchPoint(id: 2, x: 0.40, y: 0.55)
+        let f3 = TouchPoint(id: 3, x: 0.60, y: 0.55)
+        let f4 = TouchPoint(id: 4, x: 0.80, y: 0.5)
+
+        // 固定左三指，敲击最右指
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: [f1, f2, f3])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.12, touches: [f1, f2, f3, f4])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [f1, f2, f3])) == .fourFingerTipTapRight)
+        #expect(r.process(TouchFrame(timestamp: 1.30, touches: [])) == nil)
+
+        // 四指同时轻拍
+        #expect(r.process(TouchFrame(timestamp: 2.00, touches: [f1, f2, f3, f4])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.10, touches: [])) == .fourFingerTap)
+    }
+
+    @Test func threeFingerSwipeUp() {
+        let r = TrackpadGestureRecognizer()
+        let start = [
+            TouchPoint(id: 1, x: 0.35, y: 0.30),
+            TouchPoint(id: 2, x: 0.50, y: 0.35),
+            TouchPoint(id: 3, x: 0.65, y: 0.30),
+        ]
+        let end = [
+            TouchPoint(id: 1, x: 0.35, y: 0.52),
+            TouchPoint(id: 2, x: 0.50, y: 0.57),
+            TouchPoint(id: 3, x: 0.65, y: 0.52),
+        ]
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: start)) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.12, touches: end)) == .threeFingerSwipeUp)
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [])) == nil)
+    }
+
+    @Test func fiveFingerPinchInAndTipTap() {
+        let r = TrackpadGestureRecognizer()
+        let wide = [
+            TouchPoint(id: 1, x: 0.15, y: 0.45),
+            TouchPoint(id: 2, x: 0.32, y: 0.78),
+            TouchPoint(id: 3, x: 0.50, y: 0.85),
+            TouchPoint(id: 4, x: 0.68, y: 0.78),
+            TouchPoint(id: 5, x: 0.85, y: 0.50),
+        ]
+        let tight = [
+            TouchPoint(id: 1, x: 0.42, y: 0.55),
+            TouchPoint(id: 2, x: 0.46, y: 0.62),
+            TouchPoint(id: 3, x: 0.50, y: 0.64),
+            TouchPoint(id: 4, x: 0.54, y: 0.62),
+            TouchPoint(id: 5, x: 0.58, y: 0.55),
+        ]
+        #expect(r.process(TouchFrame(timestamp: 1.00, touches: wide)) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.14, touches: tight)) == .fiveFingerPinchIn)
+        #expect(r.process(TouchFrame(timestamp: 1.20, touches: [])) == nil)
+
+        // 固定四指，敲击第五指
+        let held4 = Array(wide.prefix(4))
+        #expect(r.process(TouchFrame(timestamp: 2.00, touches: held4)) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.12, touches: wide)) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.20, touches: held4)) == .fiveFingerTipTap)
+        #expect(r.process(TouchFrame(timestamp: 2.30, touches: [])) == nil)
+    }
+
+    @Test func keyComboDisplayFormatting() {
+        let closeTab = KeyComboBinding(keyCode: UInt16(kVK_ANSI_W), modifiers: .command)
+        #expect(closeTab.displayString == "⌘W")
+
+        let nextTab = KeyComboBinding(keyCode: UInt16(kVK_ANSI_RightBracket), modifiers: [.command, .shift])
+        #expect(nextTab.displayString == "⇧⌘]")
+
+        let leftArrow = KeyComboBinding(keyCode: UInt16(kVK_LeftArrow), modifiers: [.control, .option])
+        #expect(leftArrow.displayString == "⌃⌥←")
+    }
+
+    @Test func permissionDragGrantSupport() {
+        #expect(Permission.accessibility.supportsDragGrant)
+        #expect(Permission.inputMonitoring.supportsDragGrant)
+        #expect(Permission.fullDiskAccess.supportsDragGrant)
+        #expect(Permission.screenRecording.supportsDragGrant)
+        #expect(!Permission.pasteboard.supportsDragGrant)
+    }
+}

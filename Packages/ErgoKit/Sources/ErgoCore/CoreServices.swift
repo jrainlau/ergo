@@ -15,6 +15,10 @@ public final class CoreServices {
     public let launcher: LauncherBridge
     public let updateSettings: SettingsBox<UpdateSettingsData>
     public let updates: UpdateBridge
+    public let windowManagerSettings: WindowManagerSettings
+    public let windowManager: WindowManagerService
+    public let trackpadSettings: TrackpadSettings
+    public let trackpad: TrackpadGestureService
 
     public init(defaults: UserDefaults = .standard, databaseURL: URL? = ErgoPaths.databaseURL, keychainService: String = ErgoPaths.bundleID) {
         let store = SettingsStore(defaults: defaults)
@@ -30,5 +34,11 @@ public final class CoreServices {
         launcher = LauncherBridge()
         updateSettings = SettingsBox(store: store, key: "ergo.update.settings", default: UpdateSettingsData())
         updates = UpdateBridge()
+        let wmSettings = WindowManagerSettings(store: store, key: "ergo.window.settings", default: WindowManagerSettingsData())
+        windowManagerSettings = wmSettings
+        windowManager = WindowManagerService(settings: wmSettings, hud: hud)
+        let tpSettings = TrackpadSettings(store: store, key: "ergo.trackpad.settings", default: TrackpadSettingsData())
+        trackpadSettings = tpSettings
+        trackpad = TrackpadGestureService(settings: tpSettings, hud: hud)
     }
 }
