@@ -184,16 +184,14 @@ private final class MultitouchDeviceMonitor {
 
     /// 所有已注册的触控板设备是否仍处于运行状态。
     func areDevicesRunning() -> Bool {
-        guard !devices.isEmpty else { return false }
-        guard let isRunningFn = MultitouchRuntime.isRunning else { return true }
-        return devices.allSatisfy { isRunningFn($0) }
+        runningDeviceCount() > 0
     }
 
-    /// 系统当前触控板数量与已注册数量是否不一致（外接设备热插拔/休眠重连）。
-    func hasDeviceListChanged() -> Bool {
-        guard devices.count > 0 else { return true }
-        guard let listFn = MultitouchRuntime.createList, let cfArr = listFn()?.takeRetainedValue() else { return false }
-        return CFArrayGetCount(cfArr) != devices.count
+    /// 当前仍在运行的触控板数量（部分外接触控板休眠时，其余设备仍可正常工作）。
+    func runningDeviceCount() -> Int {
+        guard !devices.isEmpty else { return 0 }
+        guard let isRunningFn = MultitouchRuntime.isRunning else { return devices.count }
+        return devices.filter { isRunningFn($0) }.count
     }
 }
 
@@ -255,6 +253,8 @@ public final class TrackpadGestureService {
     private let recognizer = TrackpadGestureRecognizer()
     private let pendingTipTapScheduler = PendingTipTapScheduler()
     private var wakeObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private let log = Logger(subsystem: ErgoPaths.bundleID, category: "multitouch")
 
     public private(set) var liveTouches: [TouchPoint] = []
     public private(set) var lastRecognizedGesture: TrackpadGesture?
@@ -281,6 +281,7 @@ public final class TrackpadGestureService {
     private var lastFrameHadTouches: Bool = false
     private var liveTouchOrder: [Int32] = []
     private var lastAutoRestartAt: Date = .distantPast
+    private var lastRearmAt: Date = .distantPast
     private var wakeRestartTask: Task<Void, Never>?
 
     public var isHardwareSupported: Bool { monitor.isSupported }
@@ -302,6 +303,23 @@ public final class TrackpadGestureService {
                 }
             }
             wakeObservers.append(token)
+        }
+
+        // 锁屏/解锁/屏幕休眠唤醒时也重新挂载触控板，避免回调在会话切换后静默失效
+        let distributed = DistributedNotificationCenter.default()
+        let distributedNames: [Notification.Name] = [
+            Notification.Name("com.apple.screenIsLocked"),
+            Notification.Name("com.apple.screenIsUnlocked"),
+            Notification.Name("com.apple.screensaver.didstart"),
+            Notification.Name("com.apple.screensaver.didstop"),
+        ]
+        for name in distributedNames {
+            let token = distributed.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.scheduleWakeRestart()
+                }
+            }
+            distributedObservers.append(token)
         }
     }
 
@@ -370,6 +388,7 @@ public final class TrackpadGestureService {
         }
         lastFrameAt = nil
         lastFrameHadTouches = false
+        lastRearmAt = Date()
         liveTouchOrder = []
         liveTouches = []
 
@@ -420,28 +439,41 @@ public final class TrackpadGestureService {
         }
     }
 
-    /// 心跳看门狗：设备回调静默失效（如长时间运行、休眠唤醒、外接设备重枚举）时自动重建连接。
+    /// 心跳看门狗：避免在手指静止（MultitouchSupport 会暂停上报帧）时误重启，
+    /// 同时覆盖设备失效、休眠唤醒、空闲回调静默死亡等场景。
     private func startWatchdog() {
         watchdogTask?.cancel()
         watchdogTask = Task { [weak self] in
-            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self else { break }
-                tick += 1
                 let shouldRun = self.settings.value.enabled || self.isPreviewActive
                 guard shouldRun else { break }
 
                 let now = Date()
-                let devicesRunning = self.monitor.deviceCount > 0 && self.monitor.areDevicesRunning()
-                let countChanged = tick % 5 == 0 && self.monitor.deviceCount > 0 && self.monitor.hasDeviceListChanged()
-                let framesStalled: Bool = {
-                    guard self.lastFrameHadTouches, let last = self.lastFrameAt else { return false }
-                    return now.timeIntervalSince(last) > 1.2
+                let devicesHealthy = self.monitor.deviceCount > 0 && self.monitor.areDevicesRunning()
+
+                // 手指静止时硬件会静默不发帧，属于正常现象；
+                // 但若仍处于“有触点”状态超过 60 秒则视为异常，需要重建连接
+                let activeSilence: TimeInterval = {
+                    guard self.lastFrameHadTouches, let last = self.lastFrameAt else { return 0 }
+                    return now.timeIntervalSince(last)
                 }()
 
-                if (!devicesRunning || countChanged || framesStalled), now.timeIntervalSince(self.lastAutoRestartAt) >= 2.0 {
+                // 完全空闲时若长时间（5 分钟）没有收到任何帧，做一次静默重新挂载作为兜底
+                let sinceLastActivity = now.timeIntervalSince(self.lastFrameAt ?? self.lastRearmAt)
+
+                if !devicesHealthy, now.timeIntervalSince(self.lastAutoRestartAt) >= 5.0 {
                     self.lastAutoRestartAt = now
+                    self.log.error("trackpad watchdog restart: no running devices")
+                    self.startMonitor()
+                } else if activeSilence > 60, now.timeIntervalSince(self.lastAutoRestartAt) >= 5.0 {
+                    self.lastAutoRestartAt = now
+                    self.log.error("trackpad watchdog restart: touches stalled \(Int(activeSilence), privacy: .public)s")
+                    self.startMonitor()
+                } else if devicesHealthy, sinceLastActivity > 300, now.timeIntervalSince(self.lastAutoRestartAt) >= 5.0 {
+                    self.lastAutoRestartAt = now
+                    self.log.error("trackpad watchdog restart: idle re-arm")
                     self.startMonitor()
                 }
             }

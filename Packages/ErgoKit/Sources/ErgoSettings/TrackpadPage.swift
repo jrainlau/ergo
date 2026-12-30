@@ -87,25 +87,6 @@ struct TrackpadPage: View {
             }
 
             Section {
-                Toggle("启用触发角", isOn: $settings.value.hotCornerEnabled)
-                ForEach(HotCorner.allCases) { corner in
-                    HotCornerRow(
-                        corner: corner,
-                        action: Binding(
-                            get: { settings.value.hotCorners[corner] },
-                            set: { settings.value.hotCorners[corner] = $0 }
-                        ),
-                        isHighlighted: trackpad.highlightedHotCorner == corner
-                    )
-                    .disabled(!settings.value.hotCornerEnabled)
-                }
-            } header: {
-                Text("触发角")
-            } footer: {
-                Text("在触摸板四个角落分别单指轻拍，即可触发所选系统功能；在设置页测试时仅高亮对应角落，不会实际执行。")
-            }
-
-            Section {
                 Picker("按手指数筛选", selection: $selectedGroup) {
                     Text("全部").tag(TrackpadFingerGroup?.none)
                     ForEach(TrackpadFingerGroup.allCases) { group in
@@ -147,6 +128,25 @@ struct TrackpadPage: View {
                 }
             } header: {
                 Text("手势与系统组合键映射")
+            }
+
+            Section {
+                Toggle("启用触发角", isOn: $settings.value.hotCornerEnabled)
+                ForEach(HotCorner.allCases) { corner in
+                    HotCornerRow(
+                        corner: corner,
+                        action: Binding(
+                            get: { settings.value.hotCorners[corner] },
+                            set: { settings.value.hotCorners[corner] = $0 }
+                        ),
+                        isHighlighted: trackpad.highlightedHotCorner == corner
+                    )
+                    .disabled(!settings.value.hotCornerEnabled)
+                }
+            } header: {
+                Text("触发角")
+            } footer: {
+                Text("在触摸板四个角落分别单指轻拍，即可触发所选系统功能；在设置页测试时仅高亮对应角落，不会实际执行。")
             }
         }
         .formStyle(.grouped)
