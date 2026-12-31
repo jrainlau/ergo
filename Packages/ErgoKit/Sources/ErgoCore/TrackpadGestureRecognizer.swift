@@ -482,6 +482,7 @@ public nonisolated enum HotCornerAction: String, Codable, CaseIterable, Identifi
     case appExpose
     case showDesktop
     case lockScreen
+    case lockAndDisplaySleep
     case screenSaver
     case screenshotArea
     case screenshotScreen
@@ -506,6 +507,7 @@ public nonisolated enum HotCornerAction: String, Codable, CaseIterable, Identifi
         case .appExpose: "应用程序窗口 (Exposé)"
         case .showDesktop: "显示桌面"
         case .lockScreen: "锁定屏幕"
+        case .lockAndDisplaySleep: "锁定并息屏"
         case .screenSaver: "启动屏幕保护程序"
         case .screenshotArea: "区域截图"
         case .screenshotScreen: "全屏截图"

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 import Darwin
 import Foundation
@@ -576,6 +577,20 @@ public final class TrackpadGestureService {
             windowManager?.perform(windowAction)
             return
         }
+        if action == .lockAndDisplaySleep {
+            guard AXIsProcessTrusted() else {
+                hud.show("需要“辅助功能”权限才能触发系统功能", symbol: "lock.shield")
+                return
+            }
+            // 先发送系统锁屏快捷键锁定屏幕，等锁屏生效后立即关闭显示器
+            _ = KeyComboSynthesizer.send(
+                KeyComboBinding(keyCode: UInt16(kVK_ANSI_Q), modifiers: [.control, .command])
+            )
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                Self.putDisplayToSleep()
+            }
+            return
+        }
         if let combo = action.keyCombo {
             guard AXIsProcessTrusted() else {
                 hud.show("需要“辅助功能”权限才能触发系统功能", symbol: "lock.shield")
@@ -588,6 +603,14 @@ public final class TrackpadGestureService {
             let url = URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app")
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// 立即关闭显示器（不进入系统睡眠，后台任务继续运行）。
+    public static func putDisplayToSleep() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["displaysleepnow"]
+        try? process.run()
     }
 
     private func flashHotCorner(_ corner: HotCorner) {

@@ -394,6 +394,8 @@ import ErgoPluginKit
         #expect(HotCornerAction.none.windowAction == nil)
         #expect(HotCornerAction.none.keyCombo == nil)
         #expect(!HotCornerAction.systemActions.contains(.none))
+        #expect(HotCornerAction.systemActions.contains(.lockAndDisplaySleep))
+        #expect(HotCornerAction.lockAndDisplaySleep.title == "锁定并息屏")
         #expect(HotCornerAction.windowActions.contains(.windowMaximize))
     }
 
