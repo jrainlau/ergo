@@ -83,7 +83,7 @@ struct TrackpadPage: View {
             } header: {
                 Text("实时触控测试区")
             } footer: {
-                Text("把 1–5 根手指放到触控板上即可实时看到触点分布与识别结果；在四个角落单指轻拍可触发下方配置的“触发角”功能。例如：轻放食指与无名指，中指在中间轻敲一下。")
+                Text("把 1–5 根手指放到触控板上即可实时看到触点分布与识别结果；在四个角落单指轻拍（默认需连续轻拍两下）可触发下方配置的“触发角”功能。例如：轻放食指与无名指，中指在中间轻敲一下。")
             }
 
             Section {
@@ -132,6 +132,13 @@ struct TrackpadPage: View {
 
             Section {
                 Toggle("启用触发角", isOn: $settings.value.hotCornerEnabled)
+                LabeledContent(String(format: "触发角感应区域 %.0f%%", settings.value.hotCornerSize * 100)) {
+                    Slider(value: $settings.value.hotCornerSize, in: 0.06...0.16, step: 0.01)
+                        .frame(width: 220)
+                }
+                .disabled(!settings.value.hotCornerEnabled)
+                Toggle("轻拍两下才触发（更防误触）", isOn: $settings.value.hotCornerDoubleTapEnabled)
+                    .disabled(!settings.value.hotCornerEnabled)
                 ForEach(HotCorner.allCases) { corner in
                     HotCornerRow(
                         corner: corner,
@@ -146,7 +153,7 @@ struct TrackpadPage: View {
             } header: {
                 Text("触发角")
             } footer: {
-                Text("在触摸板四个角落分别单指轻拍，即可触发所选系统功能；在设置页测试时仅高亮对应角落，不会实际执行。")
+                Text("在触摸板四角区域单指轻拍即可触发所选系统功能；感应区域越小越不易误触，打开“轻拍两下才触发”后需在同一角落连续轻拍两下才会执行。在设置页测试时仅高亮对应角落，不会实际执行。")
             }
         }
         .formStyle(.grouped)

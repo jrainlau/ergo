@@ -140,6 +140,57 @@ import ErgoPluginKit
         #expect(r.process(TouchFrame(timestamp: 3.08, touches: [])) == .oneFingerTapBottomRight)
     }
 
+    @Test func hotCornerZoneShrunkAndTapStrictness() {
+        let r = TrackpadGestureRecognizer()
+
+        // 0.12 落在旧版 0.16 感应区内，但已超出收紧后的 0.10 感应区，不应触发
+        #expect(r.process(TouchFrame(timestamp: 1.0, touches: [TouchPoint(id: 1, x: 0.12, y: 0.92)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.06, touches: [])) == nil)
+
+        // 角落按压过久（> 0.22s）不视为轻拍
+        #expect(r.process(TouchFrame(timestamp: 2.0, touches: [TouchPoint(id: 2, x: 0.05, y: 0.95)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.25, touches: [TouchPoint(id: 2, x: 0.05, y: 0.95)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 2.26, touches: [])) == nil)
+
+        // 角落内位移超过 0.025 不触发
+        #expect(r.process(TouchFrame(timestamp: 3.0, touches: [TouchPoint(id: 3, x: 0.04, y: 0.94)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.04, touches: [TouchPoint(id: 3, x: 0.07, y: 0.94)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 3.08, touches: [])) == nil)
+
+        // 干净的角落轻拍仍然触发
+        #expect(r.process(TouchFrame(timestamp: 4.0, touches: [TouchPoint(id: 4, x: 0.05, y: 0.95)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 4.07, touches: [])) == .oneFingerTapTopLeft)
+    }
+
+    @Test func hotCornerDoubleTapRequirement() {
+        let r = TrackpadGestureRecognizer()
+        r.requireDoubleTap = true
+
+        // 第一次轻拍只进入待确认，不立即触发
+        #expect(r.process(TouchFrame(timestamp: 1.0, touches: [TouchPoint(id: 1, x: 0.05, y: 0.95)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.07, touches: [])) == nil)
+
+        // 间隔内第二次轻拍同一角落才触发
+        #expect(r.process(TouchFrame(timestamp: 1.30, touches: [TouchPoint(id: 2, x: 0.05, y: 0.95)])) == nil)
+        #expect(r.process(TouchFrame(timestamp: 1.37, touches: [])) == .oneFingerTapTopLeft)
+
+        // 超过确认窗口的两次轻拍不触发
+        let expired = TrackpadGestureRecognizer()
+        expired.requireDoubleTap = true
+        #expect(expired.process(TouchFrame(timestamp: 1.0, touches: [TouchPoint(id: 1, x: 0.05, y: 0.95)])) == nil)
+        #expect(expired.process(TouchFrame(timestamp: 1.07, touches: [])) == nil)
+        #expect(expired.process(TouchFrame(timestamp: 1.90, touches: [TouchPoint(id: 2, x: 0.05, y: 0.95)])) == nil)
+        #expect(expired.process(TouchFrame(timestamp: 1.97, touches: [])) == nil)
+
+        // 两次轻拍落在不同角落不触发
+        let different = TrackpadGestureRecognizer()
+        different.requireDoubleTap = true
+        #expect(different.process(TouchFrame(timestamp: 1.0, touches: [TouchPoint(id: 1, x: 0.05, y: 0.95)])) == nil)
+        #expect(different.process(TouchFrame(timestamp: 1.07, touches: [])) == nil)
+        #expect(different.process(TouchFrame(timestamp: 1.30, touches: [TouchPoint(id: 2, x: 0.95, y: 0.95)])) == nil)
+        #expect(different.process(TouchFrame(timestamp: 1.37, touches: [])) == nil)
+    }
+
     @Test func threeFingerTipTapMiddleHoldIndexAndRingTapMiddle() {
         let r = TrackpadGestureRecognizer()
         let index = TouchPoint(id: 1, x: 0.30, y: 0.55)
@@ -405,6 +456,8 @@ import ErgoPluginKit
         """.data(using: .utf8)!
         let decoded = try JSONDecoder().decode(TrackpadSettingsData.self, from: oldJSON)
         #expect(decoded.hotCornerEnabled == true)
+        #expect(decoded.hotCornerSize == 0.10)
+        #expect(decoded.hotCornerDoubleTapEnabled == true)
         #expect(decoded.hotCorners == HotCornerConfig())
         #expect(decoded.swipeThreshold == 0.14)
         #expect(decoded.tipTapHoldDelay == 0.16)

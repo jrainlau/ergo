@@ -464,7 +464,7 @@ public nonisolated enum HotCorner: String, Codable, CaseIterable, Identifiable, 
 
 public extension TrackpadGesture {
     /// 若该手势对应触摸板四角之一，返回对应角。
-    var hotCorner: HotCorner? {
+    nonisolated var hotCorner: HotCorner? {
         switch self {
         case .oneFingerTapTopLeft: .topLeft
         case .oneFingerTapTopRight: .topRight
@@ -620,6 +620,10 @@ public nonisolated struct TrackpadSettingsData: Codable, Equatable, Sendable {
     public var tipTapHoldDelay: Double = 0.16
     public var bindings: [TrackpadBinding] = TrackpadBinding.defaultPresets()
     public var hotCornerEnabled: Bool = true
+    /// 触发角感应区大小：角落边长占触控板宽/高的比例（0.06–0.16）。
+    public var hotCornerSize: Double = 0.10
+    /// 触发角是否需要在同一角落连续轻拍两下才真正执行，用于抑制误触。
+    public var hotCornerDoubleTapEnabled: Bool = true
     public var hotCorners: HotCornerConfig = HotCornerConfig()
 
     public init() {}
@@ -632,6 +636,8 @@ public nonisolated struct TrackpadSettingsData: Codable, Equatable, Sendable {
         tipTapHoldDelay = try c.decodeIfPresent(Double.self, forKey: .tipTapHoldDelay) ?? 0.16
         bindings = try c.decodeIfPresent([TrackpadBinding].self, forKey: .bindings) ?? TrackpadBinding.defaultPresets()
         hotCornerEnabled = try c.decodeIfPresent(Bool.self, forKey: .hotCornerEnabled) ?? true
+        hotCornerSize = try c.decodeIfPresent(Double.self, forKey: .hotCornerSize) ?? 0.10
+        hotCornerDoubleTapEnabled = try c.decodeIfPresent(Bool.self, forKey: .hotCornerDoubleTapEnabled) ?? true
         hotCorners = try c.decodeIfPresent(HotCornerConfig.self, forKey: .hotCorners) ?? HotCornerConfig()
     }
 }
@@ -686,6 +692,17 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
     }
 
     public var swipeThreshold: Double = 0.14
+    /// 触发角感应区大小（角落边长占触控板宽/高的比例）。
+    public var cornerMargin: Double = 0.10
+    /// 触发角单指轻拍的判定阈值，比普通单指轻拍更严格以减少误触。
+    public var cornerTapMinDuration: Double = 0.045
+    public var cornerTapMaxDuration: Double = 0.22
+    public var cornerTapMaxMovement: Double = 0.025
+    /// 触发角（单次触发模式）的独立冷却时间（秒）。
+    public var cornerCooldown: Double = 0.5
+    /// 触发角是否需要在同一角落连续轻拍两下。两次轻拍的间隔不得超过该时长（秒）。
+    public var requireDoubleTap: Bool = false
+    public var cornerDoubleTapWindow: Double = 0.6
     /// 轻拍/敲击的最短接触时长（秒），过滤极短暂的误碰与电容抖动。
     public var tapMinDuration: Double = 0.03
     public var tapMaxDuration: Double = 0.30
@@ -711,8 +728,11 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
     private var sessionPeakFingers: Int = 0
     private var sessionTriggered: Bool = false
     private var sessionMovedBeyondTap: Bool = false
+    private var sessionMaxMovement: Double = 0
     private var sessionFirstTouchPos: (x: Double, y: Double)?
+    private var sessionLastTouchPos: (x: Double, y: Double)?
     private var pendingTipTap: PendingTipTap?
+    private var pendingCornerTap: (gesture: TrackpadGesture, timestamp: Double)?
 
     // 用于多指滑动 / 捏合基准
     private var multiFingerCount: Int = 0
@@ -721,6 +741,7 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
     private var multiStartTime: Double = 0
 
     private var lastFireTime: Double = -10
+    private var lastCornerFireTime: Double = -10
     private var lastFrameTimestamp: Double?
 
     /// 若当前有等待确认的 TipTap 手势，返回其确认截止时间戳（与 TouchFrame.timestamp 同源）。
@@ -736,7 +757,9 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
         sessionPeakFingers = 0
         sessionTriggered = false
         sessionMovedBeyondTap = false
+        sessionMaxMovement = 0
         sessionFirstTouchPos = nil
+        sessionLastTouchPos = nil
         pendingTipTap = nil
         clearMultiTracking()
     }
@@ -776,8 +799,18 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
             sessionPeakFingers = incomingIDs.count
             sessionTriggered = false
             sessionMovedBeyondTap = false
+            sessionMaxMovement = 0
             sessionFirstTouchPos = frame.touches.first.map { ($0.x, $0.y) }
+            sessionLastTouchPos = sessionFirstTouchPos
             pendingTipTap = nil
+            if let pending = pendingCornerTap,
+               t < pending.timestamp || t - pending.timestamp > cornerDoubleTapWindow
+            {
+                pendingCornerTap = nil
+            }
+        }
+        if frame.touches.count == 1, let pt = frame.touches.first {
+            sessionLastTouchPos = (pt.x, pt.y)
         }
 
         // 1. 更新持续接触的手指
@@ -788,6 +821,7 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
             let dist = hypot(pt.x - state.downX, pt.y - state.downY)
             if dist > state.maxMovement { state.maxMovement = dist }
             if state.maxMovement > tapMaxMovement { sessionMovedBeyondTap = true }
+            if state.maxMovement > sessionMaxMovement { sessionMaxMovement = state.maxMovement }
             active[id] = state
         }
 
@@ -851,6 +885,7 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
 
         // 4. 若全部手指已抬起 -> 检测多指同步轻拍 / 单指角落轻拍
         if currentCount == 0 && !previousIDs.isEmpty {
+            var candidate: TrackpadGesture?
             if recognized == nil, !sessionTriggered, !sessionMovedBeyondTap {
                 let duration = t - sessionStartTime
                 let landingSpread = sessionLastDownTime - sessionStartTime
@@ -858,10 +893,42 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
                 let syncValid = sessionPeakFingers <= 1
                     || (landingSpread <= simultaneousTapMaxLandingSpread && liftSpread <= simultaneousTapMaxLiftSpread)
                 if duration >= tapMinDuration && duration <= tapMaxDuration && syncValid {
-                    recognized = detectSimultaneousTap(peakFingers: sessionPeakFingers, firstPos: sessionFirstTouchPos)
+                    candidate = detectSimultaneousTap(peakFingers: sessionPeakFingers, firstPos: sessionFirstTouchPos)
+                }
+                if let gesture = candidate, gesture.hotCorner != nil {
+                    let firstCorner = sessionFirstTouchPos.flatMap { hotCorner(for: $0) }
+                    let lastCorner = sessionLastTouchPos.flatMap { hotCorner(for: $0) }
+                    let isCleanCornerTap = duration >= cornerTapMinDuration
+                        && duration <= cornerTapMaxDuration
+                        && sessionMaxMovement <= cornerTapMaxMovement
+                        && firstCorner == gesture.hotCorner
+                        && lastCorner == gesture.hotCorner
+                    if !isCleanCornerTap {
+                        candidate = nil
+                    }
                 }
             }
             reset()
+            if let candidate {
+                if candidate.hotCorner != nil && requireDoubleTap {
+                    if let pending = pendingCornerTap,
+                       pending.gesture == candidate,
+                       t >= pending.timestamp,
+                       t - pending.timestamp <= cornerDoubleTapWindow
+                    {
+                        pendingCornerTap = nil
+                        recognized = candidate
+                    } else {
+                        pendingCornerTap = (candidate, t)
+                        recognized = nil
+                    }
+                } else {
+                    pendingCornerTap = nil
+                    recognized = candidate
+                }
+            } else {
+                pendingCornerTap = nil
+            }
             return emitIfAllowed(recognized, at: t)
         }
 
@@ -931,6 +998,14 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
 
     private func emitIfAllowed(_ gesture: TrackpadGesture?, at timestamp: Double) -> TrackpadGesture? {
         guard let gesture else { return nil }
+        if gesture.hotCorner != nil {
+            guard timestamp - lastCornerFireTime >= cornerCooldown,
+                  timestamp - lastFireTime >= cooldown
+            else { return nil }
+            lastCornerFireTime = timestamp
+            lastFireTime = timestamp
+            return gesture
+        }
         guard timestamp - lastFireTime >= cooldown else { return nil }
         lastFireTime = timestamp
         return gesture
@@ -986,22 +1061,29 @@ public nonisolated final class TrackpadGestureRecognizer: @unchecked Sendable {
         }
     }
 
+    private func hotCorner(for pos: (x: Double, y: Double)) -> HotCorner? {
+        let margin = cornerMargin
+        if pos.x <= margin && pos.y >= 1.0 - margin {
+            return .topLeft
+        }
+        if pos.x >= 1.0 - margin && pos.y >= 1.0 - margin {
+            return .topRight
+        }
+        if pos.x <= margin && pos.y <= margin {
+            return .bottomLeft
+        }
+        if pos.x >= 1.0 - margin && pos.y <= margin {
+            return .bottomRight
+        }
+        return nil
+    }
+
     private func detectSimultaneousTap(peakFingers: Int, firstPos: (x: Double, y: Double)?) -> TrackpadGesture? {
         switch peakFingers {
         case 1:
             guard let pos = firstPos else { return nil }
-            let cornerMargin = 0.16
-            if pos.x <= cornerMargin && pos.y >= 1.0 - cornerMargin {
-                return .oneFingerTapTopLeft
-            }
-            if pos.x >= 1.0 - cornerMargin && pos.y >= 1.0 - cornerMargin {
-                return .oneFingerTapTopRight
-            }
-            if pos.x <= cornerMargin && pos.y <= cornerMargin {
-                return .oneFingerTapBottomLeft
-            }
-            if pos.x >= 1.0 - cornerMargin && pos.y <= cornerMargin {
-                return .oneFingerTapBottomRight
+            if let corner = hotCorner(for: pos) {
+                return corner.gesture
             }
             if pos.x >= 0.35 && pos.x <= 0.65 && pos.y >= 0.88 {
                 return .oneFingerTapTopMiddle

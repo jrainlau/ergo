@@ -327,9 +327,13 @@ public final class TrackpadGestureService {
     public func syncMonitoring() {
         let threshold = settings.value.swipeThreshold
         let holdDelay = settings.value.tipTapHoldDelay
+        let cornerMargin = min(max(settings.value.hotCornerSize, 0.04), 0.20)
+        let requireDoubleTap = settings.value.hotCornerDoubleTapEnabled
         recognizerQueue.async { [recognizer] in
             recognizer.swipeThreshold = threshold
             recognizer.holdMinDuration = holdDelay
+            recognizer.cornerMargin = cornerMargin
+            recognizer.requireDoubleTap = requireDoubleTap
         }
 
         let shouldRun = settings.value.enabled || isPreviewActive
